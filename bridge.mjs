@@ -15,11 +15,12 @@ fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
 const lockFile = path.join(runtime, 'bridge.pid');
 const env = { ...process.env, LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1', LARKSUITE_CLI_NO_SKILLS_NOTIFIER: '1' };
 delete env.CODEX_THREAD_ID;
-// The service may be (re)started from inside a Claude Code session; that session's identity must
-// not leak into the agents spawned here.
+// The service may be (re)started from inside a Claude Code or Antigravity session; that session's
+// identity must not leak into the agents spawned here.
 for (const name of ['CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_CODE_SESSION_ID',
   'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_MESSAGING_SOCKET',
-  'CLAUDE_CODE_MESSAGING_TOKEN']) delete env[name];
+  'CLAUDE_CODE_MESSAGING_TOKEN', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CSRF_TOKEN', 'ANTIGRAVITY_CONVERSATION_ID',
+  'ANTIGRAVITY_PROJECT_ID']) delete env[name];
 
 function log(type, fields = {}) {
   // A caller's `type` field (error subtype) must not overwrite the event name.

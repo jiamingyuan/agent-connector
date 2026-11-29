@@ -1,0 +1,15 @@
+{
+  "agent": "agy",
+  "channel": "lark",
+  "profile": "YOUR_LARK_PROFILE",
+  "ownerOpenId": "ou_REPLACE_WITH_YOUR_USER_OPEN_ID",
+  "botName": "Assistant",
+  "allowGroupMentions": false,
+  "larkBin": "/absolute/path/to/lark-cli",
+  "agyBin": "/absolute/path/to/agy",
+  "agyMode": "accept-edits",
+  "replyFormat": "card",
+  "workspace": "/absolute/path/to/workspace",
+  "maxEventAgeMs": 300000,
+  "turnTimeoutMs": 3600000
+}
