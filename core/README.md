@@ -23,6 +23,7 @@
 | `lark-channel/` | 飞书渠道（参考实现）。 |
 | `claude-code-agent/` | Claude Code（实现了全部可选功能的参考）。 |
 | `codex-agent/` | Codex（基于 `runCliTurn` 的命令行 Agent）。 |
+| `agy-agent/` | Antigravity CLI（`agy`，基于 `runCliTurn` 的流式 JSON 命令行 Agent）。 |
 | `example-agent/` | 模板：不依赖外部程序的回声 Agent，可直接复制改名；也可配置 `"agent": "example"` 不花模型额度地测试渠道。 |
 
 ## 接入步骤

@@ -6,22 +6,23 @@ import { parseEvent as codexEvent } from '../codex-agent/index.mjs';
 import { normalize } from '../lark-channel/index.mjs';
 
 const context = { root: '/tmp', runtime: '/tmp', env: {}, log() {} };
-const base = { claudeBin: '/bin/claude', codexBin: '/bin/codex', larkBin: '/bin/lark-cli', profile: 'p', workspace: '/workspace' };
+const base = { claudeBin: '/bin/claude', codexBin: '/bin/codex', agyBin: '/bin/agy', larkBin: '/bin/lark-cli', profile: 'p', workspace: '/workspace' };
 
 test('config picks adapters by name and keeps the older backend setting working', async () => {
   assert.equal(agentId({ backend: 'claude' }), 'claude-code');
   assert.equal(agentId({ backend: 'codex' }), 'codex');
   assert.equal(agentId({}), 'codex');
   assert.equal(agentId({ agent: 'claude-code', backend: 'codex' }), 'claude-code');
+  assert.equal(agentId({ agent: 'agy' }), 'agy');
   assert.equal(channelId({}), 'lark');
-  await assert.rejects(loadAgent({ agent: 'gpt' }), /Unknown agent "gpt"; known: claude-code, codex, example/);
+  await assert.rejects(loadAgent({ agent: 'gpt' }), /Unknown agent "gpt"; known: claude-code, codex, agy, example/);
   await assert.rejects(loadChannel({ channel: 'slack' }), /Unknown channel "slack"; known: lark/);
 });
 
 test('agents expose identity, capabilities and runTurn; optional features are complete when present', async () => {
-  for (const id of ['claude-code', 'codex', 'example']) {
+  for (const id of ['claude-code', 'codex', 'agy', 'example']) {
     const module = await loadAgent({ ...base, agent: id });
-    assert.deepEqual(module.requiredBins({ ...base }), { 'claude-code': ['/bin/claude'], codex: ['/bin/codex'], example: [] }[id]);
+    assert.deepEqual(module.requiredBins({ ...base }), { 'claude-code': ['/bin/claude'], codex: ['/bin/codex'], agy: ['/bin/agy'], example: [] }[id]);
     const agent = module.createAgent({ ...base }, context);
     assert.equal(agent.id, id);
     assert.equal(typeof agent.displayName, 'string');
