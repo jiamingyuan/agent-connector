@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   permissionModes, permissionMode, findPermissionMode, findModel, effortLevels, findEffort,
   turnArgs, turnInput, recapArgs, recapInput, usageArgs, compactArgs, modelCheckArgs,
@@ -187,27 +188,35 @@ test('sessions reads transcript stats/digest/excerpt and trashes or cleans up co
   let DatabaseSync = null;
   try { ({ DatabaseSync } = await import('node:sqlite')); } catch { /* Node.js < 22.5 */ }
   if (DatabaseSync) {
+    // Antigravity records folders as file URLs of absolute paths; build them for this platform
+    // (a drive letter on Windows) so the same checks run everywhere.
+    const demo = path.resolve('/srv/demo');
+    const projectB = path.resolve('/srv/project-b');
+    const workspace = path.resolve('/bridge/workspace');
+    const outboxDir = path.join(workspace, 'outbox', '7dcc35a6');
+    const attachmentsDir = path.join(workspace, 'attachments', 'abc');
+    const uris = dirs => JSON.stringify(dirs.map(dir => pathToFileURL(dir).href));
     const db = new DatabaseSync(path.join(home, 'conversation_summaries.db'));
     db.exec(`CREATE TABLE conversation_summaries (
       conversation_id text PRIMARY KEY, title text, preview text, step_count integer,
       last_modified_time text, workspace_uris text, status text, parent_conversation_id text, not_fully_idle integer
     )`);
     db.prepare(`INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, 'AGY Adapter', '实现 agy 适配器', 2, '2026-11-29 12:00:00+00:00', '["file:///srv/demo"]', 'CASCADE_RUN_STATUS_IDLE', '', 0);
+      .run(id, 'AGY Adapter', '实现 agy 适配器', 2, '2026-11-29 12:00:00+00:00', uris([demo]), 'CASCADE_RUN_STATUS_IDLE', '', 0);
     db.close();
 
     const listed = listSessions({ home, exclude: [] });
     assert.equal(listed.length, 1);
     assert.equal(listed[0].id, id);
     assert.equal(listed[0].name, 'AGY Adapter');
-    assert.equal(listed[0].cwd, '/srv/demo');
+    assert.equal(listed[0].cwd, demo);
     // A session the bridge started lists the turn's outbox first; the working directory is the other one.
     const db2 = new DatabaseSync(path.join(home, 'conversation_summaries.db'));
     db2.prepare('UPDATE conversation_summaries SET workspace_uris = ? WHERE conversation_id = ?')
-      .run(JSON.stringify(['file:///bridge/workspace/outbox/7dcc35a6', 'file:///bridge/workspace/attachments/abc', 'file:///srv/project-b']), id);
+      .run(uris([outboxDir, attachmentsDir, projectB]), id);
     db2.close();
-    assert.equal(listSessions({ home, exclude: [], workspace: '/bridge/workspace' })[0].cwd, '/srv/project-b');
-    assert.equal(listSessions({ home, exclude: [] })[0].cwd, '/bridge/workspace/outbox/7dcc35a6', 'without the workspace nothing is skipped');
+    assert.equal(listSessions({ home, exclude: [], workspace })[0].cwd, projectB);
+    assert.equal(listSessions({ home, exclude: [] })[0].cwd, outboxDir, 'without the workspace nothing is skipped');
 
     const moved = trashSession(listed[0], trashRoot);
     assert(!fs.existsSync(dbFile));
