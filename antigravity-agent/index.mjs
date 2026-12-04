@@ -8,7 +8,7 @@ import { needsSession } from '../core/selftest.mjs';
 import { filterSessions, pickSession, timeAgo, formatSessionList } from '../core/session-list.mjs';
 import { permissionModes, permissionMode, findPermissionMode, findModel, effortLevels, findEffort,
   turnArgs, turnInput, recapArgs, recapInput, usageArgs, compactArgs, modelCheckArgs,
-  createEventParser, parseEvent, parseUsageEvent, createCompactParser, modelVerdict, setting } from './cli.mjs';
+  createEventParser, parseEvent, parseUsageEvent, usageGroups, quotaFor, createCompactParser, modelVerdict, setting } from './cli.mjs';
 import { antigravityHome, conversationFile, listSessions, runningSessions, sessionDigest, sessionStats,
   promptName, transcriptExcerpt, trashSession, cleanupTempConversation } from './sessions.mjs';
 
@@ -31,6 +31,22 @@ export function createAgent(config, { env, runtime }) {
     fs.renameSync(temp, namesFile);
   }
 
+  // Plan limits for the reply card. `agy -p /usage` answers locally without a model call (about 5 s),
+  // so each turn starts one as it starts; turns that start within 20 s of each other share one.
+  let usage = { at: 0, groups: null, pending: null };
+  function currentUsage() {
+    if (usage.pending) return usage.pending;
+    if (usage.groups && Date.now() - usage.at < 20_000) return Promise.resolve(usage.groups);
+    const pending = runCliEvents({ bin, args: usageArgs(), input: '', cwd: config.workspace, env, timeoutMs: 30_000 })
+      .then(({ events }) => usageGroups(events), () => null)
+      .then(groups => {
+        usage = groups ? { at: Date.now(), groups, pending: null } : { ...usage, pending: null };
+        return groups;
+      });
+    usage = { ...usage, pending };
+    return pending;
+  }
+
   return {
     id: 'antigravity',
     // What it was called before; the hub carries over what it kept under that name.
@@ -41,7 +57,8 @@ export function createAgent(config, { env, runtime }) {
     runTurn({ sessionId, cwd, text, images = [], files = [], outbox, instructionsFile, mode, model, effort, timeoutMs, onSession, onStats }) {
       const args = turnArgs(config, sessionId, { images, mode, model, effort, files, cwd, outbox });
       const input = turnInput(text, images, instructionsFile);
-      return runCliTurn({
+      let reported;
+      const turn = runCliTurn({
         bin,
         args,
         input,
@@ -51,8 +68,26 @@ export function createAgent(config, { env, runtime }) {
         timeoutMs,
         agentName: displayName,
         onSession,
-        onStats,
+        onStats: onStats && (stats => { if (stats.model) reported = stats.model; onStats(stats); }),
       });
+      if (!onStats) return turn;
+      // The card shows the limits, as the turn starts, of the group this turn's model draws on. A
+      // turn that answers before the query is done waits for it up to 3 s.
+      let open = true;
+      const limits = currentUsage().then(groups => {
+        const quota = quotaFor(groups, model || setting(config, 'Model') || reported);
+        if (quota && open) onStats({ quota });
+      });
+      const result = turn.result.then(async answer => {
+        if (answer != null) {
+          let timer;
+          await Promise.race([limits, new Promise(resolve => { timer = setTimeout(resolve, 3000); })]);
+          clearTimeout(timer);
+        }
+        open = false;
+        return answer;
+      }, error => { open = false; throw error; });
+      return { ...turn, result };
     },
     modes: {
       descriptions: permissionModes,

@@ -34,6 +34,20 @@
    - 2026-12-03 推送和更新第二个实例被 Claude Code 的自动权限检查拦下，没有执行；主服务（Sophia、Cora）上线前问了用户，因为它改变了其他用户 `/model`、`/effort` 的生效范围。2026-12-04 用户：“你现在帮我推送上线”。
    - 验证：`test/session-choices.test.mjs` 3 条（新会话用默认、切回恢复、话题和另一个聊天共用会话设置、删除即忘记、升级迁移），原有 4 条测试按新行为更新；全量 131 条里 130 条通过（1 条只在 Windows 上跑）。真实环境：Claude Code（会话 A 设 haiku → 新会话默认 sonnet → 切回 A 又是 haiku，回报的模型分别是 claude-haiku-5-5 / claude-sonnet-5-5 / claude-haiku-5-5）；Antigravity CLI 1.5.22（gemini-4-neon-low / 默认 gemini-4-carbon-low / 切回 neon-low）。测试会话已删除。
 
+8. Antigravity 的回复卡片显示额度（2026-12-05）。用户（飞书，附第二个实例的回复卡片截图）：“agy没有额度余量显示，修复一下”。查明：卡片上的额度只有 Claude Code（每轮输出里带）和 Codex 在报，Antigravity 模块从来没报过（README 功能表写的是“额度通过 `/usage` 查”）。Antigravity 每轮的输出里没有额度，但 `agy -p /usage` 能在本地查到（不调用模型，约 5 秒，内存峰值约 270 MB），并且按模型分组（Gemini 一组，Claude 和 GPT 一组），每组各有 5 小时和本周额度。
+   - 做法：每轮开始时在后台查一次（20 秒内开始的几轮共用一次），按这一轮的模型找到所在的组，作为 `quota` 报给中枢。组按 `/usage` 里列出的模型显示名匹配；对不上的（编排器）按模型 ID 的第一个词（gemini、claude）匹配组名。还没开始的窗口（重置时间为 1970-01-01）不显示重置时间。回答比查询先到时最多等 3 秒。Agent 接口不变。
+   - 以下取舍由 Agent 自行决定，未经用户确认：显示这一轮开始时的额度（不含这一轮的消耗），而不是回答后再查（那样每条回答要慢约 5 秒）。
+   - 验证：`test/antigravity-agent.test.mjs` 新增 2 条（按模型选组、编排器、未开始的窗口、查不到；经真实中枢和飞书渠道，卡片显示 Claude 组的额度）。真实的 Antigravity CLI 1.5.22：`gemini-4-neon-low` 一轮 11 秒，约 4 秒时报出 Gemini 组额度（5 小时剩 99%，本周剩 94%）。测试会话已删除。
+
+9. Antigravity 同时选模型和推理深度时不再冲突（2026-12-05）。做第 8 项时在第二个实例的日志里看到一次切换会话时前情梗概失败。查明：`agy` 的模型名本身带推理深度（`gemini-4-neon-high`），再传不一致的 `--effort` 会报错（“conflicts with --effort=low”），编排器模型不接受 `--effort`。受影响的有三处：
+   - 前情梗概固定带 `--effort low`。12-04 给第二个实例设了默认模型 `gemini-4-neon-high` 之后，`/switch` 的前情梗概都会失败（Agent 改配置引起的）。
+   - `/model` 检查也固定带 `--effort low`，所以切到任何不是 low 的模型都会被当成“不存在”拦下（PR #1 起就有，12-03 只用 low 模型测过）。
+   - 用 `/effort` 选了和模型名不一致的深度时，对话本身也会失败。
+
+   修复：两者都选了时以 `/effort` 为准，去掉模型名末尾的深度再传 `--effort`（实测 `--model gemini-4-neon --effort low`、`--model claude-sonnet-5-5 --effort low` 可用）；`/model` 检查按原名、不带 `--effort`；前情梗概在模型名带深度时改用低深度，不带深度的按原样运行。这项修复由 Agent 在做第 8 项时自行一并做，未经用户确认。
+   - 验证：相关测试按新规则更新并补了断言；全量 `npm test` 133 条里 132 条通过，1 条只在 Windows 上跑。真实的 Antigravity CLI：`gemini-4-neon-high` 加 `/effort low` 正常回答（实际按 `gemini-4-neon` 运行）；`/model` 检查 `gemini-4-neon-high` 通过、`gemini-4-carbon-xhigh` 被拦下；以 `gemini-4-neon-high` 为默认模型生成前情梗概成功。测试会话已删除。
+   - 第 8、9 项尚未提交和推送；2026-12-05 00:23（日本时间）把这两个代码文件的改动直接放进第二个实例的代码目录并重启（就绪）。主服务不用 Antigravity，不受影响，没有重启。
+
 ## 验证
 
 - `npm test`（2026-12-04 推送前）：131 条里 130 条通过，1 条只在 Windows 上跑。各项的真实环境验证见上文。

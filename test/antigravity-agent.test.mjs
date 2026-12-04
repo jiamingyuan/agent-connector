@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import {
   permissionModes, permissionMode, findPermissionMode, findModel, effortLevels, findEffort,
   turnArgs, turnInput, recapArgs, recapInput, usageArgs, compactArgs, modelCheckArgs,
-  createEventParser, parseEvent, parseUsageEvent, createCompactParser, modelVerdict,
+  createEventParser, parseEvent, parseUsageEvent, usageGroups, quotaFor, createCompactParser, modelVerdict,
 } from '../antigravity-agent/cli.mjs';
 import {
   antigravityHome, listSessions, sessionDigest, sessionStats, transcriptExcerpt, trashSession, cleanupTempConversation,
@@ -46,8 +46,11 @@ test('modes, models and efforts resolve config defaults, overrides and aliases',
 
   const planned = turnArgs(config, 's1', { mode: 'plan', model: 'gemini-3.8-flash-low', effort: 'high' });
   assert.equal(planned[planned.indexOf('--mode') + 1], 'plan');
-  assert.equal(planned[planned.indexOf('--model') + 1], 'gemini-3.8-flash-low');
+  assert.equal(planned[planned.indexOf('--model') + 1], 'gemini-3.8-flash', 'the chosen effort replaces the model id\'s own');
   assert.equal(planned[planned.indexOf('--effort') + 1], 'high');
+  const modelOnly = turnArgs(config, 's1', { model: 'gemini-4-neon-high' });
+  assert.equal(modelOnly[modelOnly.indexOf('--model') + 1], 'gemini-4-neon-high');
+  assert(!modelOnly.includes('--effort'));
 
   assert.equal(findModel('gemini-4-neon-high'), 'gemini-4-neon-high');
   assert.equal(findModel('bad model; rm'), null);
@@ -148,7 +151,8 @@ test('/usage, /compact and /model check parse agy stream-json envelopes cleanly'
   assert.equal(compacted.completed, true);
   assert(compacted.text.includes('12,000') && compacted.text.includes('500'));
 
-  assert(modelCheckArgs('bad-model').includes('--model'));
+  assert.deepEqual(modelCheckArgs('gemini-4-neon-high').slice(-2), ['--model', 'gemini-4-neon-high']);
+  assert(!modelCheckArgs('gemini-4-neon-high').includes('--effort'), 'the id is checked as given');
   assert.equal(modelVerdict({
     code: 1,
     events: [{ event: 'result', result: { status: 'ERROR', error: 'invalid model selection: model bad-model is not recognized as a known model' } }],
@@ -160,6 +164,10 @@ test('/usage, /compact and /model check parse agy stream-json envelopes cleanly'
   assert.equal(modelVerdict({ code: 1, events: [], timedOut: true }).ok, null);
 
   assert(recapArgs(config).includes('--mode'));
+  const recapModel = model => { const args = recapArgs({ ...config, antigravityModel: model }); return args.slice(args.indexOf('--mode') + 2).join(' '); };
+  assert.equal(recapModel(undefined), '--effort low');
+  assert.equal(recapModel('gemini-4-neon-high'), '--model gemini-4-neon --effort low');
+  assert.equal(recapModel('gemini-pro-orchestrator'), '--model gemini-pro-orchestrator', 'no --effort for a model that takes none');
   assert(recapInput('用户：hi\n助手：hello').includes('前情梗概'));
 });
 
@@ -276,6 +284,64 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: session
   assert(texts[3].includes('我的任务'));
   assert(texts[4].includes('Agent：Antigravity'));
   assert.equal(state.sessions.oc_private.id, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+});
+
+// What `agy -p /usage` reports (shape seen with agy 1.5.22): Gemini and Claude/GPT models are counted
+// separately; a window that has not started gives 1970-01-01 as its reset time.
+const USAGE_GROUPS = [
+  { name: 'Gemini Models', description: 'Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)',
+    buckets: [
+      { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.94, reset_time: '2026-12-10T03:07:33Z' },
+      { id: 'gemini-5h', window: '5h', remaining_fraction: 0.99, reset_time: '2026-12-04T19:46:03Z' },
+    ] },
+  { name: 'Claude and GPT models', description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+    buckets: [
+      { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.5, reset_time: '2026-12-10T07:09:47Z' },
+      { id: '3p-5h', window: '5h', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+    ] },
+];
+
+test('the card limits come from the /usage group of the model in use', () => {
+  const events = [{ event: 'command_result', command: { name: 'usage', data: { groups: USAGE_GROUPS } } }];
+  assert.equal(usageGroups(events), USAGE_GROUPS);
+  assert.equal(usageGroups([{ event: 'result', result: { status: 'SUCCESS', response: 'text only' } }]), null);
+  const gemini = { fiveHour: { used: 1 - 0.99, resetsAt: Date.parse('2026-12-04T19:46:03Z') / 1000 }, sevenDay: { used: 1 - 0.94, resetsAt: Date.parse('2026-12-10T03:07:33Z') / 1000 } };
+  assert.deepEqual(quotaFor(USAGE_GROUPS, 'gemini-4-neon-high'), gemini);
+  assert.deepEqual(quotaFor(USAGE_GROUPS, 'gemini-pro-orchestrator'), gemini, 'an id unlike its display name goes by its first word');
+  assert.deepEqual(quotaFor(USAGE_GROUPS, 'claude-sonnet-5-5-high'),
+    { fiveHour: { used: 0 }, sevenDay: { used: 0.5, resetsAt: Date.parse('2026-12-10T07:09:47Z') / 1000 } }, 'no reset time for a window not started');
+  assert.equal(quotaFor(USAGE_GROUPS, 'some-other-model'), undefined);
+  assert.equal(quotaFor(USAGE_GROUPS, undefined), undefined);
+  assert.equal(quotaFor(null, 'gemini-4-neon-high'), undefined);
+});
+
+test('an Antigravity reply card shows the limits of the group its model draws on', { timeout: 20_000 }, async t => {
+  const { replies, state } = await runBridge(t, async root => {
+    const fakeAgy = path.join(root, 'fake-agy.mjs');
+    fs.writeFileSync(fakeAgy, `#!/usr/bin/env node
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+if (args.includes('/usage')) {
+  console.log(JSON.stringify({ event: 'command_result', command: { name: 'usage', data: { groups: ${JSON.stringify(USAGE_GROUPS)} } } }));
+  process.exit(0);
+}
+fs.readFileSync(0, 'utf8');
+const model = args[args.indexOf('--model') + 1];
+console.log(JSON.stringify({ event: 'init', conversation_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', init: { model } }));
+console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', status: 'SUCCESS', response: 'answer from ' + model } }));
+`, { mode: 0o755 });
+    return {
+      events: [{ ...privateEvent, content: '你好' }],
+      config: { agent: 'antigravity', antigravityBin: fakeAgy, antigravityModel: 'claude-sonnet-5-5-high', replyFormat: 'card' },
+      env: { ANTIGRAVITY_HOME: path.join(root, 'antigravity-home') },
+    };
+  });
+  const [answer] = replies;
+  assert.equal(answer.format, 'card');
+  assert.match(answer.text, /answer from claude-sonnet-5-5-high/);
+  assert.match(answer.text, /5 小时额度 <font color='green'>剩 100%<\/font>\n/, 'the Claude group, and no reset time before the window starts');
+  assert.match(answer.text, /本周额度 <font color='green'>剩 50%<\/font><font color='grey'> · 12-10 07:09 UTC<\/font>/);
+  assert.equal(state.quota.sevenDay.used, 0.5);
 });
 
 test('the first version\'s names keep working: agent "agy", agy* settings, AGY_HOME and agy-names.json', () => {

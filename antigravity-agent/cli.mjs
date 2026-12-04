@@ -83,6 +83,17 @@ function modeArgs(config, mode, { extraDirs = [], outbox } = {}) {
   return args;
 }
 
+// agy model ids carry an effort (gemini-4-neon-high), and `--effort` must agree with it ("--model
+// gemini-4-neon-high conflicts with --effort=low"). With both chosen, the chosen effort replaces the
+// model's own: `--model gemini-4-neon --effort low` (seen with agy 1.5.22, also for Claude models).
+const MODEL_EFFORT = /-(low|medium|high|xhigh|max)$/;
+export function modelArgs(model, effort) {
+  const args = [];
+  if (model) args.push('--model', effort ? String(model).replace(MODEL_EFFORT, '') : String(model));
+  if (effort) args.push('--effort', effort);
+  return args;
+}
+
 // One turn via bidirectional stream-json: stdin receives one `user` event line and closes, avoiding
 // OS argv length limits on long messages while emitting real-time NDJSON events on stdout.
 export function turnArgs(config, sessionId, { images = [], mode, model, effort, files = [], cwd, outbox } = {}) {
@@ -96,8 +107,7 @@ export function turnArgs(config, sessionId, { images = [], mode, model, effort, 
   const extraDirs = [...new Set(rawExtra.map(realDir))].filter(item => outside(item, realDir(dir)));
   const args = ['--input-format', 'stream-json', '--output-format', 'stream-json',
     ...modeArgs(config, resolvedMode, { extraDirs, outbox })];
-  if (model || setting(config, 'Model')) args.push('--model', model || setting(config, 'Model'));
-  if (effort || setting(config, 'Effort')) args.push('--effort', effort || setting(config, 'Effort'));
+  args.push(...modelArgs(model || setting(config, 'Model'), effort || setting(config, 'Effort')));
   for (const item of extraDirs) args.push('--add-dir', item);
   if (sessionId) args.push('--resume', sessionId);
   return args;
@@ -128,8 +138,12 @@ export function turnInput(text, images = [], instructionsFile) {
 // Recap for /switch: runs in a throwaway plan-mode session fed the transcript excerpt, leaving the
 // original session database untouched; index.mjs cleans up the throwaway conversation afterwards.
 export function recapArgs(config) {
-  const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'plan', '--effort', 'low'];
-  if (setting(config, 'Model')) args.push('--model', setting(config, 'Model'));
+  const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'plan'];
+  const model = setting(config, 'Model');
+  // A summary needs little thinking, so low effort; a model id without an effort of its own (such as
+  // an orchestrator, which takes no --effort) runs as it is.
+  if (!model || MODEL_EFFORT.test(model)) args.push(...modelArgs(model, 'low'));
+  else args.push('--model', model);
   return args;
 }
 
@@ -157,9 +171,10 @@ export function compactArgs(sessionId, instructions = '') {
 }
 
 // `/model` check: an unknown model fails immediately with exit 1 before any inference call; a valid
-// model completes a tiny plan-mode turn (whose throwaway session is cleaned up afterwards).
+// model completes a tiny plan-mode turn (whose throwaway session is cleaned up afterwards). The id is
+// checked exactly as given, so no `--effort` (which would conflict with the id's own effort).
 export function modelCheckArgs(model) {
-  return ['-p', 'Reply with OK only.', '--output-format', 'stream-json', '--mode', 'plan', '--model', model, '--effort', 'low'];
+  return ['-p', 'Reply with OK only.', '--output-format', 'stream-json', '--mode', 'plan', '--model', model];
 }
 
 const count = value => (Number.isFinite(value) ? value : 0);
@@ -272,6 +287,42 @@ export function parseUsageEvent(event) {
     return { text: event.result.response };
   }
   return {};
+}
+
+// The `/usage` groups (`command.data.groups`) from the events of one `agy -p /usage` run.
+export function usageGroups(events) {
+  for (const event of events || []) {
+    const command = event?.event === 'command_result' ? event.command : event?.event === 'result' ? event.result?.command : null;
+    if (Array.isArray(command?.data?.groups)) return command.data.groups;
+  }
+  return null;
+}
+
+// The plan limits a reply card shows (`{ fiveHour, sevenDay }`, see core/README.md) for the group
+// a model draws on: Antigravity counts Gemini and Claude/GPT models separately. A group lists its
+// models by display name ("Models within this group: Gemini 4 Neon, …"), and model ids are those
+// names in lower case plus an effort (gemini-4-neon-high). Ids that do not follow that
+// (gemini-pro-orchestrator is "Orchestrator (Carbon)") go by their first word, which the group's
+// name carries ("Gemini Models", "Claude and GPT models").
+export function quotaFor(groups, model) {
+  const id = String(model || '').trim().toLowerCase();
+  if (!id || !Array.isArray(groups)) return undefined;
+  const slug = name => String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const listed = group => (/:\s*(.+)$/.exec(String(group?.description || ''))?.[1] || '').split(',').map(slug).filter(Boolean);
+  const family = id.split('-')[0];
+  const group = groups.find(item => listed(item).some(name => id === name || id.startsWith(`${name}-`)))
+    || groups.find(item => slug(item?.name).split('-').includes(family));
+  if (!group) return undefined;
+  const window = name => {
+    const bucket = (group.buckets || []).find(item => item?.window === name);
+    if (!bucket || !Number.isFinite(bucket.remaining_fraction)) return undefined;
+    // A window that has not started yet gives 1970-01-01 as its reset time.
+    const resetMs = Date.parse(bucket.reset_time || '');
+    return { used: Math.min(1, Math.max(0, 1 - bucket.remaining_fraction)), ...(resetMs > 0 ? { resetsAt: Math.round(resetMs / 1000) } : {}) };
+  };
+  const fiveHour = window('5h');
+  const sevenDay = window('weekly');
+  return fiveHour || sevenDay ? { ...(fiveHour ? { fiveHour } : {}), ...(sevenDay ? { sevenDay } : {}) } : undefined;
 }
 
 // Stateful parser for `/compact`: a successful compaction finishes with a `checkpoint` step and

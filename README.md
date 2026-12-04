@@ -96,7 +96,7 @@ Claude Code 默认使用 `auto` 模式。`config.json` 的 `claudePermissionMode
 `replyFormat` 为 `card` 时，每条回复是一张飞书卡片：
 
 - 标题区统一蓝色，标题是会话名；三个标签依次是权限模式（`bypassPermissions` 为红色并带 ⚠️）、模型全称和推理深度（如 `claude opus 5.5 - max`；模型是这个会话上一轮实际运行的模型，刚用 `/model` 切换过时先显示新选的，下一条回答后再按实际运行的显示）、`context` 当前上下文大小（5 万以下绿色，5 万起橙色，20 万起红色）。
-- 正文上方两行文字额度：5 小时额度和本周额度的剩余比例与重置时间（UTC），剩余比例 50% 以下橙色、20% 以下红色。
+- 正文上方两行文字额度：5 小时额度和本周额度的剩余比例与重置时间（UTC），剩余比例 50% 以下橙色、20% 以下红色。Antigravity 的额度按模型分组（Gemini、Claude 和 GPT 各算各的），卡片显示这一轮所用模型那一组在这一轮开始时的额度。
 - 回答的最后一张卡片底部是本轮用时和 token：输出、新增输入（未缓存输入加写入缓存）、缓存读取；一轮里多次调用模型时为累计值，不含 auto 模式安全检查等附带调用。
 - 这些数据都由机器人从 Claude Code 每轮的输出中读取，不增加 token；其他指令的回复显示最近一次的数据，`/switch` 后取那个会话最后一次回答时的模型和上下文。
 - 飞书拒收卡片时，这条回复改用富文本发出。
@@ -180,7 +180,7 @@ Claude Code 默认使用 `auto` 模式。`config.json` 的 `claudePermissionMode
 | `/model` 写了不存在的模型时提示“不存在”，不切换 | 已完成（用真实的 Claude Code 走过：写错的名字被拦下并带上原因，正确的名字照常切换） | 已开发 | 已完成 | `model-check` |
 | 推理深度 `/effort` | 已完成 | 已开发 | 已完成 | `effort` |
 | 模型和推理深度跟着会话走（不再按聊天） | 已完成（2026-12-03 用真实的 Claude Code 走过：会话 A 设 haiku、新会话用默认 sonnet、切回 A 又是 haiku） | 已开发 | 已完成（同日用真实的 Antigravity CLI 1.5.22 走过，Gemini 4 Neon / Carbon） | 无（中枢逻辑，Agent 每轮收到模型和推理深度） |
-| 卡片上的模型、上下文、额度、本轮用量 | 已完成 | 已开发 | 已完成（模型、上下文、本轮用量；额度通过 `/usage` 查） | `stats` |
+| 卡片上的模型、上下文、额度、本轮用量 | 已完成 | 已开发 | 已完成（额度 2026-12-05 用真实的 Antigravity CLI 走过：一轮开始约 4 秒后报出所用模型那一组的 5 小时和本周额度，早于回答） | `stats` |
 | `/rename` 改名、新会话自动起名 | 已完成 | 已开发 | 已完成 | `rename` |
 | `/sessions` 会话列表 | 已完成 | 已开发 | 已完成（需 Node.js 22.5+ 内置 `node:sqlite`） | `sessions` |
 | `/switch` 切换会话与前情梗概 | 已完成 | 已开发 | 已完成 | `recap` |
@@ -357,10 +357,11 @@ Antigravity 模块基于本机的 Antigravity CLI（命令名 `agy`，`--input-f
 | 项目 | Antigravity 的做法 |
 | --- | --- |
 | 权限模式（`/mode`，默认值 `antigravityMode`） | `accept-edits`（默认，开启终端沙箱 `proceed-in-sandbox` 并自动接受工作区文件编辑，适用所有账号）、`auto`（需账号支持并开启沙箱）、`plan`（只读规划）、`bypassPermissions`（简写 `bypass`，跳过权限检查，仅私聊可用）。可配 `agyAllowedTools` 传入 `permissions.allow` 规则；发件目录 `outbox` 会自动通过 `--settings` 临时授予 `write_file` 权限。 |
-| 模型与推理深度 | `/model` 接受 `agy models` 列出的模型名（默认值 `antigravityModel`），切换前会用 `--mode plan` 试跑一次校验并清理临时会话，未知模型直接拦下；`/effort` 为 `low`、`medium`、`high`、`xhigh`、`max`（默认值 `agyEffort`）。 |
+| 模型与推理深度 | `/model` 接受 `agy models` 列出的模型名（默认值 `antigravityModel`），切换前会用 `--mode plan` 按原名试跑一次校验并清理临时会话，未知模型直接拦下；`/effort` 为 `low`、`medium`、`high`、`xhigh`、`max`（默认值 `antigravityEffort`）。模型名本身带推理深度（如 `gemini-4-neon-high`），`agy` 不接受和它不一致的 `--effort`；两者都选了时以 `/effort` 为准，按 `--model gemini-4-neon --effort low` 传。编排器模型不接受 `--effort`，选了会由 `agy` 报错说明。前情梗概用低推理深度（模型名不带深度时按原样运行）。 |
 | 图片和文件 | `agy` 的 `stream-json` 输入只接受文字块，收到的图片与文件所在目录会通过 `--add-dir` 放开，并在提示中给出本地路径供 `view_file` 读取。 |
 | 工作区说明 | 会话在 `workspace` 外运行时，自动读取 `workspace/AGENTS.md` 并作为附加说明随本轮输入传入。 |
 | `/usage` | 调用 `agy -p /usage --output-format stream-json`，按模型分组返回 5 小时与本周剩余配额和重置时间，不消耗模型调用。 |
+| 卡片上的额度 | 每轮开始时在后台跑一次 `agy -p /usage`（本地查询，不调用模型，约 5 秒；20 秒内开始的几轮共用一次），按这一轮的模型找到它所在的组，报出该组的 5 小时和本周额度；回答比查询先到时最多等 3 秒。 |
 | `/compact` | 调用 `agy -p "/compact ..." --resume <id>` 执行原生上下文压缩，会话 ID 不变。 |
 | `/rename` | `agy` 打印模式不支持 `/rename`，名称保存在 `runtime/antigravity-names.json` 中（第一版的 `agy-names.json` 会自动接过来）用于回复首行和 `/sessions` 列表；不写名称时取首条提问开头。 |
 | `/sessions`、`/switch`、`/delete` | 读 `~/.gemini/antigravity-cli/`（可用 `AGY_HOME` 覆盖）下的 `conversation_summaries.db`（需 Node.js 22.5+ 内置 `node:sqlite`）和 `brain/<id>/.system_generated/logs/transcript.jsonl`；前情梗概从 transcript 摘录在临时 `plan` 会话里生成并在结束后自动清理，不改动原会话。 |
