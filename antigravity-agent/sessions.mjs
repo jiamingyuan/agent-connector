@@ -18,8 +18,9 @@ const bridgeNotes = /\n\n\[(?:桥接|飞书)[^\]\n]*\][\s\S]*$/u;
 const userRequestTag = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/;
 const transcriptCache = new Map();
 
-export function agyHome(env = process.env) {
-  return env.AGY_HOME || path.join(os.homedir(), '.gemini', 'antigravity-cli');
+// ANTIGRAVITY_HOME, or AGY_HOME as the first version called it.
+export function antigravityHome(env = process.env) {
+  return env.ANTIGRAVITY_HOME || env.AGY_HOME || path.join(os.homedir(), '.gemini', 'antigravity-cli');
 }
 
 export const conversationFile = (home, id) => path.join(home, 'conversations', `${id}.db`);
@@ -31,13 +32,26 @@ function stripUserPrompt(raw) {
   return inner.replace(/^\/plan\s+/i, '').replace(bridgeNotes, '').trim();
 }
 
-function parseWorkspaceUri(raw) {
-  try {
-    const uris = JSON.parse(raw || '[]');
-    if (!Array.isArray(uris) || !uris.length) return '';
-    const first = String(uris[0] || '');
-    return first.startsWith('file://') ? fileURLToPath(first) : first;
-  } catch { return ''; }
+// The folders a conversation was given: its working directory, plus the ones the bridge adds with
+// --add-dir for a single turn (the turn's outbox and received files, under <workspace>/outbox and
+// <workspace>/attachments). Antigravity lists the added ones first (seen with agy 1.5.22), and they
+// are deleted after the turn, so the working directory is the first folder outside them.
+const TURN_FOLDERS = ['outbox', 'attachments'];
+function parseWorkspaceUri(raw, workspace) {
+  let uris;
+  try { uris = JSON.parse(raw || '[]'); } catch { return ''; }
+  if (!Array.isArray(uris)) return '';
+  const dirs = uris.map(uri => String(uri || '')).filter(Boolean).map(uri => {
+    try { return uri.startsWith('file://') ? fileURLToPath(uri) : uri; } catch { return ''; }
+  }).filter(Boolean);
+  const bases = workspace ? TURN_FOLDERS.flatMap(name => {
+    const base = path.join(workspace, name);
+    let real = base;
+    try { real = fs.realpathSync(base); } catch { /* not created yet */ }
+    return [base, real];
+  }) : [];
+  const forOneTurn = dir => bases.some(base => dir === base || dir.startsWith(base + path.sep));
+  return dirs.find(dir => !forOneTurn(dir)) || dirs.at(-1) || '';
 }
 
 // Reads transcript.jsonl for one conversation (cached by size and mtime).
@@ -80,7 +94,7 @@ export function inspectTranscript(file) {
 }
 
 // Reads conversation metadata from conversation_summaries.db when node:sqlite is available.
-function readSummaries(home) {
+function readSummaries(home, workspace) {
   const byId = new Map();
   if (!DatabaseSync) return byId;
   const dbPath = path.join(home, 'conversation_summaries.db');
@@ -100,7 +114,7 @@ function readSummaries(home) {
         preview: String(row.preview || '').trim(),
         stepCount: Number(row.step_count) || 0,
         mtimeMs: Number.isFinite(ms) && ms > 0 ? ms : 0,
-        cwd: parseWorkspaceUri(row.workspace_uris),
+        cwd: parseWorkspaceUri(row.workspace_uris, workspace),
         status: String(row.status || ''),
         child: Boolean(row.parent_conversation_id),
         busy: Boolean(row.not_fully_idle) || /RUNNING/i.test(String(row.status || '')),
@@ -111,9 +125,9 @@ function readSummaries(home) {
 }
 
 // Lists sessions with at least one conversation exchange, most recently active first.
-export function listSessions({ home = agyHome(), exclude = [], names = {} } = {}) {
+export function listSessions({ home = antigravityHome(), exclude = [], names = {}, workspace } = {}) {
   const skipped = new Set(exclude.map(dir => path.resolve(dir)));
-  const summaries = readSummaries(home);
+  const summaries = readSummaries(home, workspace);
   let files = [];
   try { files = fs.readdirSync(path.join(home, 'conversations')); } catch { return []; }
   const sessions = [];
@@ -146,7 +160,7 @@ export function listSessions({ home = agyHome(), exclude = [], names = {} } = {}
 }
 
 // Active sessions reported by conversation_summaries.db.
-export function runningSessions(home = agyHome()) {
+export function runningSessions(home = antigravityHome()) {
   const map = new Map();
   for (const [id, summary] of readSummaries(home)) {
     if (summary.busy && fs.existsSync(conversationFile(home, id))) map.set(id, { pid: 0, busy: true });
@@ -206,8 +220,10 @@ export function trashSession(session, trashRoot) {
 }
 
 // Removes throwaway conversations created by recap or model-check so they do not clutter /sessions.
+// Only a well-formed conversation ID (taken from the CLI's output) is ever turned into paths to delete.
+const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function cleanupTempConversation(home, id) {
-  if (!id) return;
+  if (!CONVERSATION_ID.test(String(id || ''))) return;
   const file = conversationFile(home, id);
   for (const target of [file, `${file}-wal`, `${file}-shm`, brainDir(home, id)]) {
     try { fs.rmSync(target, { recursive: true, force: true }); } catch { /* best-effort */ }

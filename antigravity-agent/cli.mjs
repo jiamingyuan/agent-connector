@@ -1,9 +1,13 @@
-// Antigravity CLI (`agy`) protocol: arguments, stream-json stdin input and NDJSON events.
-// Verified against agy 1.5.18 (`agy --input-format stream-json --output-format stream-json`).
+// Antigravity CLI protocol: arguments, stream-json stdin input and NDJSON events. The command itself
+// is called `agy`. Verified against agy 1.5.18 and 1.5.22 (`agy --input-format stream-json --output-format stream-json`).
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Execution modes selectable in config (`agyMode`) or with /mode. Nobody is there to answer an
+// Settings are named antigravity* (antigravityBin, antigravityMode, ...); the agy* names of the
+// first version are still read, so older config files keep working.
+export const setting = (config, name) => config[`antigravity${name}`] ?? config[`agy${name}`];
+
+// Execution modes selectable in config (`antigravityMode`) or with /mode. Nobody is there to answer an
 // interactive confirmation prompt in headless mode, so `accept-edits` pairs `--mode accept-edits`
 // with the terminal sandbox (`proceed-in-sandbox`) and works across all account tiers.
 export const permissionModes = {
@@ -25,7 +29,7 @@ const modeAliases = {
 
 // The chat's /mode choice if any, else the configured default, else accept-edits.
 export function permissionMode(config, override) {
-  const mode = override || config.agyMode || 'accept-edits';
+  const mode = override || setting(config, 'Mode') || 'accept-edits';
   if (!Object.hasOwn(permissionModes, mode)) throw new Error('Unsupported Antigravity mode');
   return mode;
 }
@@ -67,7 +71,8 @@ function modeArgs(config, mode, { extraDirs = [], outbox } = {}) {
   const settings = {};
   if (mode === 'accept-edits') settings.toolPermission = 'proceed-in-sandbox';
   if (extraDirs.length) settings.allowNonWorkspaceAccess = true;
-  const allow = [...(Array.isArray(config.agyAllowedTools) ? config.agyAllowedTools : [])];
+  const allowed = setting(config, 'AllowedTools');
+  const allow = [...(Array.isArray(allowed) ? allowed : [])];
   if (outbox) {
     const resolved = realDir(outbox);
     allow.push(`write_file(${toSlashDir(resolved)})`);
@@ -91,8 +96,8 @@ export function turnArgs(config, sessionId, { images = [], mode, model, effort, 
   const extraDirs = [...new Set(rawExtra.map(realDir))].filter(item => outside(item, realDir(dir)));
   const args = ['--input-format', 'stream-json', '--output-format', 'stream-json',
     ...modeArgs(config, resolvedMode, { extraDirs, outbox })];
-  if (model || config.agyModel) args.push('--model', model || config.agyModel);
-  if (effort || config.agyEffort) args.push('--effort', effort || config.agyEffort);
+  if (model || setting(config, 'Model')) args.push('--model', model || setting(config, 'Model'));
+  if (effort || setting(config, 'Effort')) args.push('--effort', effort || setting(config, 'Effort'));
   for (const item of extraDirs) args.push('--add-dir', item);
   if (sessionId) args.push('--resume', sessionId);
   return args;
@@ -124,7 +129,7 @@ export function turnInput(text, images = [], instructionsFile) {
 // original session database untouched; index.mjs cleans up the throwaway conversation afterwards.
 export function recapArgs(config) {
   const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'plan', '--effort', 'low'];
-  if (config.agyModel) args.push('--model', config.agyModel);
+  if (setting(config, 'Model')) args.push('--model', setting(config, 'Model'));
   return args;
 }
 

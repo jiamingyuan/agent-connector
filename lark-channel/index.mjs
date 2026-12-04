@@ -19,6 +19,16 @@ const PERMANENT_REPLY_ERRORS = new Set([230011]);
 // Feishu's chat upload limit is 30 MB; larger files (up to 1 GiB) go through Drive and are sent as a link.
 const CHAT_FILE_BYTES = 30 * 1024 * 1024;
 const DRIVE_FILE_BYTES = 1024 * 1024 * 1024;
+// What a tenant lets into Drive per file is set per tenant: up to 1 GiB, and possibly far less (the
+// tenant this runs on, measured 2026-11-26: exactly 20 MiB, for the bot and for users alike, error
+// 1061043 above it). driveMaxMB says what the tenant allows. At 30 MB or less the Drive link can never
+// help, so files over 30 MB are refused up front and the agent is told to keep its files within 30 MB.
+export function driveLimitBytes(config) {
+  const mb = Number(config.driveMaxMB);
+  return Number.isFinite(mb) && mb > 0 ? Math.min(Math.round(mb * 1024 * 1024), DRIVE_FILE_BYTES) : DRIVE_FILE_BYTES;
+}
+// Said whenever a file stays on this machine because it is too large.
+export const SHRINK_HINT = '可以让我把它压缩到 30 MB 以内再发（例如压缩 PPT、Word 里的图片），或拆成几个文件';
 // Folders become 'file' so the user is told to zip them instead of getting a generic refusal.
 const KINDS = { text: 'text', post: 'rich', image: 'image', file: 'file', folder: 'file' };
 
@@ -37,7 +47,11 @@ export function normalize(event, config) {
 // another session (/to), a salute for everything else, the messages in a /to thread included.
 export const ackEmoji = purpose => (purpose === 'to' ? 'Loudspeaker' : 'SaluteFace');
 
-export function createChannel(config, { root, env, log }) {
+export function createChannel(config, { root, env, log, fileLinks }) {
+  // Files over 30 MB: Drive when the tenant takes them there, else (or when Drive refuses) a download
+  // link served by the bridge (core/file-links.mjs), when config.fileLinks is set.
+  const driveBytes = driveLimitBytes(config) > CHAT_FILE_BYTES ? driveLimitBytes(config) : 0;
+  const linkBytes = Math.max(driveBytes, fileLinks?.maxBytes || 0);
   const larkArgs = ['--profile', config.profile];
   let listener, stopped = false, restartTimer, retries = 0;
 
@@ -64,9 +78,25 @@ export function createChannel(config, { root, env, log }) {
 
   // lark-cli uploads only cwd-relative files and refuses anything under /root, so the file is copied
   // into a private staging dir under the system temp dir and sent from there.
+  // A download link from the bridge's own file server; kept on the entry, so a retry sends the same link.
+  async function sendLink(entry) {
+    if (!entry.download) {
+      const { url, days } = fileLinks.share(entry.file, entry.name);
+      entry.download = { url, days };
+    }
+    const size = (fs.statSync(entry.file).size / 1024 / 1024).toFixed(1);
+    return runLark(replyArgs({ ...entry, format: 'text', text: `「${entry.name}」（${size} MB）超过 30 MB，已生成下载链接，${entry.download.days} 天内有效：${entry.download.url}` }));
+  }
   async function sendFile(entry) {
     if (!fs.existsSync(entry.file)) throw Object.assign(new Error('file to send is gone'), { permanent: true });
-    if (fs.statSync(entry.file).size > CHAT_FILE_BYTES) {
+    const bytes = fs.statSync(entry.file).size;
+    if (bytes > CHAT_FILE_BYTES) {
+      const viaLink = fileLinks && bytes <= fileLinks.maxBytes;
+      if (entry.download || !(driveBytes && bytes <= driveBytes)) {
+        if (viaLink) return sendLink(entry);
+        await runLark(replyArgs({ ...entry, format: 'text', text: `「${entry.name}」超过 30 MB，发不出去（飞书聊天最多 30 MB${driveBytes ? '' : '，这个租户的云空间也放不下'}）。${SHRINK_HINT}。文件留在本机：${entry.file}` }));
+        throw Object.assign(new Error('file too large to send'), { permanent: true });
+      }
       // Progress is kept on the entry, so a retry does not upload the file again.
       try {
         if (!entry.link) Object.assign(entry, await uploadToDrive(runLark, entry.file)).link = entry.url;
@@ -77,7 +107,8 @@ export function createChannel(config, { root, env, log }) {
         const reason = error.detail?.type === 'authorization' ? `机器人缺少权限（${error.detail.message || error.detail.subtype}）`
           : error.detail?.code === 1061043 ? '飞书云空间拒绝了这个大小的文件（超出租户的单文件上传上限）' : null;
         if (!reason) throw error;
-        await runLark(replyArgs({ ...entry, format: 'text', text: `「${entry.name}」超过 30 MB，需要上传到飞书云空间再发链接，但${reason}。文件留在本机：${entry.file}` }));
+        if (viaLink) { log('drive_refused_using_link', { code: error.detail?.code, subtype: error.detail?.subtype }); return sendLink(entry); }
+        await runLark(replyArgs({ ...entry, format: 'text', text: `「${entry.name}」超过 30 MB，需要上传到飞书云空间再发链接，但${reason}。${SHRINK_HINT}。文件留在本机：${entry.file}` }));
         throw Object.assign(new Error('Drive upload refused'), { permanent: true });
       }
       return runLark(replyArgs({ ...entry, format: 'text', text: `「${entry.name}」超过 30 MB，已上传到飞书云空间：${entry.link}` }));
@@ -144,8 +175,8 @@ export function createChannel(config, { root, env, log }) {
     // `strict` (used by the connection test): a refused card is an error instead of falling back to a post.
     send: (entry, options) => (entry.file ? sendFile(entry) : entry.card ? sendCard(entry, options) : runLark(replyArgs(entry))),
     isPermanentSendError: error => error.permanent === true || PERMANENT_REPLY_ERRORS.has(error.detail?.code),
-    // Up to 30 MB as a file reply (Feishu's limit, no empty files); larger ones as a Drive link.
-    fileReplies: { maxBytes: CHAT_FILE_BYTES, linkMaxBytes: DRIVE_FILE_BYTES },
+    // Up to 30 MB as a file reply (Feishu's limit, no empty files); larger ones as a Drive link when the tenant's Drive takes them.
+    fileReplies: { maxBytes: CHAT_FILE_BYTES, ...(linkBytes > CHAT_FILE_BYTES ? { linkMaxBytes: linkBytes } : {}) },
     // A failed reaction is only logged, unless `strict` asks for the error (the connection test does).
     acknowledge: (message, { strict = false, purpose } = {}) => runLark(['im', 'reactions', 'create', '--as', 'bot',
       '--params', JSON.stringify({ message_id: message.id }),
@@ -167,7 +198,18 @@ export function createChannel(config, { root, env, log }) {
           if (!data?.messages?.some(item => item.message_id === context.message.id)) throw new Error('读回的结果里没有这条消息');
         } },
         // Uploads a real 31 MB file to the bot's Drive space and leaves it there, so only on request.
-        { id: 'drive', title: '超过 30 MB 的文件经云空间发回', manual: true, timeoutMs: 15 * 60_000, async run(context) {
+        // Shares a small file and downloads it through the public address, as the person would.
+        { id: 'link', title: '超过 30 MB 的文件发下载链接', when: () => (fileLinks ? undefined : '没有配置 fileLinks'), async run(context) {
+          const file = path.join(context.scratch, '接入测试-链接.txt');
+          const text = `接入测试 ${Date.now()}`;
+          fs.writeFileSync(file, text);
+          const { url } = fileLinks.share(file, '接入测试-链接.txt');
+          const response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+          if (response.status !== 200 || await response.text() !== text) throw new Error(`经公网地址取回失败（HTTP ${response.status}）`);
+          return `经 ${new URL(url).host} 取回成功`;
+        } },
+        { id: 'drive', title: '超过 30 MB 的文件经云空间发回', manual: true, timeoutMs: 15 * 60_000,
+          when: () => (driveBytes ? undefined : '这个租户的云空间放不下超过 30 MB 的文件（driveMaxMB）'), async run(context) {
           const file = path.join(context.scratch, '接入测试-大文件.bin');
           fs.writeFileSync(file, ''); fs.truncateSync(file, CHAT_FILE_BYTES + 1024 * 1024);
           await sendFile(context.entry('drive', { file, name: '接入测试-大文件.bin', userId: context.message.userId }));

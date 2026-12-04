@@ -67,7 +67,9 @@ test('two bots share one agent: limited sessions, modes and models, and one bot 
   assert.match(text[10], /^已进入会话「alpha 项目」/);
   for (const line of ['机器人：Dana', `可访问的会话：${project} 目录下的会话`, '可用权限模式：auto、plan', '可用模型：sonnet、claude-haiku-5-5']) assert(text[11].includes(line), text[11]);
   assert.equal(text[12], '会话「alpha 项目」正由机器人 Dana 开着，不能删除。在 Dana 那边发 /new 或 /switch 离开后再试。');
-  assert(text[13].includes('机器人：Cora') && text[13].includes('推理深度：high（/effort 切换）') && !text[13].includes('可访问的会话'), text[13]);
+  // Cora's effort from before the upgrade was waiting for its next new session; entering alpha (and
+  // later /new) left it behind, as settings now follow the session.
+  assert(text[13].includes('机器人：Cora') && text[13].includes('推理深度：Claude Code 默认（默认）') && !text[13].includes('可访问的会话'), text[13]);
   // Dana's new session starts in the first directory it may use, on the first model it may use.
   const flag = (call, name) => (call.args.includes(name) ? call.args[call.args.indexOf(name) + 1] : null);
   const turns = calls.filter(call => !call.summary && !call.input.startsWith('/rename'));
@@ -75,7 +77,8 @@ test('two bots share one agent: limited sessions, modes and models, and one bot 
     [['你好', project, null, 'sonnet', 'auto'], ['继续', project, ids.alpha, 'claude-haiku-5-5', 'auto']]);
   assert.deepEqual(Object.keys(state.sessions), ['Dana:oc_private']);
   assert.equal(state.sessions['Dana:oc_private'].id, ids.alpha);
-  assert.deepEqual([state.efforts, state.models], [{ 'Cora:oc_private': 'high' }, { 'Dana:oc_private': 'claude-haiku-5-5' }]);
+  assert.deepEqual([state.efforts, state.models], [{}, {}]);
+  assert.deepEqual(state.sessionChoices, { [ids.alpha]: { model: 'claude-haiku-5-5' } });
   assert.equal(Object.values(state.owners)[0], 'Dana');
 });
 

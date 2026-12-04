@@ -7,14 +7,14 @@ import {
   permissionModes, permissionMode, findPermissionMode, findModel, effortLevels, findEffort,
   turnArgs, turnInput, recapArgs, recapInput, usageArgs, compactArgs, modelCheckArgs,
   createEventParser, parseEvent, parseUsageEvent, createCompactParser, modelVerdict,
-} from '../agy-agent/cli.mjs';
+} from '../antigravity-agent/cli.mjs';
 import {
-  listSessions, sessionDigest, sessionStats, transcriptExcerpt, trashSession, cleanupTempConversation,
-} from '../agy-agent/sessions.mjs';
-import { createAgent } from '../agy-agent/index.mjs';
+  antigravityHome, listSessions, sessionDigest, sessionStats, transcriptExcerpt, trashSession, cleanupTempConversation,
+} from '../antigravity-agent/sessions.mjs';
+import { createAgent } from '../antigravity-agent/index.mjs';
 import { runBridge, privateEvent } from './harness.mjs';
 
-const config = { agent: 'agy', agyBin: '/bin/agy', workspace: '/tmp/workspace' };
+const config = { agent: 'antigravity', antigravityBin: '/bin/agy', workspace: '/tmp/workspace' };
 
 test('turnArgs uses stream-json stdin/stdout, explicit resume and safe sandboxed defaults', () => {
   const args = turnArgs(config, 'conv-1');
@@ -28,8 +28,9 @@ test('turnArgs uses stream-json stdin/stdout, explicit resume and safe sandboxed
 
 test('modes, models and efforts resolve config defaults, overrides and aliases', () => {
   assert.equal(permissionMode(config), 'accept-edits');
-  assert.equal(permissionMode({ ...config, agyMode: 'auto' }), 'auto');
-  assert.equal(permissionMode({ ...config, agyMode: 'auto' }, 'plan'), 'plan');
+  assert.equal(permissionMode({ ...config, antigravityMode: 'auto' }), 'auto');
+  assert.equal(permissionMode({ ...config, antigravityMode: 'auto' }, 'plan'), 'plan');
+  assert.equal(permissionMode({ ...config, agyMode: 'plan' }), 'plan', 'the first version\'s setting name still works');
   assert.throws(() => permissionMode(config, 'invalid'), /Unsupported Antigravity mode/);
   assert.deepEqual(Object.keys(permissionModes), ['accept-edits', 'auto', 'plan', 'bypassPermissions']);
   assert.equal(findPermissionMode('ACCEPT'), 'accept-edits');
@@ -70,7 +71,7 @@ test('turnArgs scopes outbox write_file allow rules and --add-dir for attachment
 });
 
 test('turnInput wraps NDJSON user event with image paths and optional workspace instructions', t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-input-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-input-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const instr = path.join(dir, 'AGENTS.md');
   fs.writeFileSync(instr, 'Always answer concisely.');
@@ -162,7 +163,7 @@ test('/usage, /compact and /model check parse agy stream-json envelopes cleanly'
 });
 
 test('sessions reads transcript stats/digest/excerpt and trashes or cleans up conversation files', async t => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-home-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-home-'));
   const trashRoot = path.join(home, 'trash');
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const id = '11111111-2222-3333-4444-555555555555';
@@ -181,9 +182,11 @@ test('sessions reads transcript stats/digest/excerpt and trashes or cleans up co
   assert.deepEqual(sessionDigest(dbFile), { prompt: '实现 agy 适配器', reply: '已经规划好了接口。' });
   assert(transcriptExcerpt(home, id).includes('实现 agy 适配器'));
 
-  // Populate conversation_summaries.db if node:sqlite is available in this Node.js version.
-  try {
-    const { DatabaseSync } = await import('node:sqlite');
+  // Populate conversation_summaries.db if node:sqlite is available in this Node.js version. Only a
+  // missing node:sqlite takes the fallback below; a failed assertion must fail the test.
+  let DatabaseSync = null;
+  try { ({ DatabaseSync } = await import('node:sqlite')); } catch { /* Node.js < 22.5 */ }
+  if (DatabaseSync) {
     const db = new DatabaseSync(path.join(home, 'conversation_summaries.db'));
     db.exec(`CREATE TABLE conversation_summaries (
       conversation_id text PRIMARY KEY, title text, preview text, step_count integer,
@@ -198,13 +201,20 @@ test('sessions reads transcript stats/digest/excerpt and trashes or cleans up co
     assert.equal(listed[0].id, id);
     assert.equal(listed[0].name, 'AGY Adapter');
     assert.equal(listed[0].cwd, '/srv/demo');
+    // A session the bridge started lists the turn's outbox first; the working directory is the other one.
+    const db2 = new DatabaseSync(path.join(home, 'conversation_summaries.db'));
+    db2.prepare('UPDATE conversation_summaries SET workspace_uris = ? WHERE conversation_id = ?')
+      .run(JSON.stringify(['file:///bridge/workspace/outbox/7dcc35a6', 'file:///bridge/workspace/attachments/abc', 'file:///srv/project-b']), id);
+    db2.close();
+    assert.equal(listSessions({ home, exclude: [], workspace: '/bridge/workspace' })[0].cwd, '/srv/project-b');
+    assert.equal(listSessions({ home, exclude: [] })[0].cwd, '/bridge/workspace/outbox/7dcc35a6', 'without the workspace nothing is skipped');
 
     const moved = trashSession(listed[0], trashRoot);
     assert(!fs.existsSync(dbFile));
     assert(!fs.existsSync(path.join(home, 'brain', id)));
     assert(fs.existsSync(path.join(moved.trash, 'restore.json')));
     assert.equal(listSessions({ home, exclude: [] }).length, 0);
-  } catch {
+  } else {
     // Node.js < 22.5 without node:sqlite: still verify cleanupTempConversation works.
     cleanupTempConversation(home, id);
     assert(!fs.existsSync(dbFile));
@@ -212,7 +222,7 @@ test('sessions reads transcript stats/digest/excerpt and trashes or cleans up co
   }
 });
 
-test('agy-agent runs end-to-end through the real hub and Lark channel', { timeout: 20_000 }, async t => {
+test('antigravity-agent runs end-to-end through the real hub and Lark channel', { timeout: 20_000 }, async t => {
   const { replies, state } = await runBridge(t, async root => {
     const fakeAgy = path.join(root, 'fake-agy.mjs');
     fs.writeFileSync(fakeAgy, `#!/usr/bin/env node
@@ -245,8 +255,8 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: session
     const steps = ['你好 AGY', '/usage', '/compact', '/rename 我的任务', '/status'];
     return {
       events: steps.map(content => ({ ...privateEvent, content })),
-      config: { agent: 'agy', agyBin: fakeAgy },
-      env: { AGY_HOME: path.join(root, 'agy-home') },
+      config: { agent: 'antigravity', antigravityBin: fakeAgy },
+      env: { ANTIGRAVITY_HOME: path.join(root, 'antigravity-home') },
     };
   });
 
@@ -257,4 +267,30 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: session
   assert(texts[3].includes('我的任务'));
   assert(texts[4].includes('Agent：Antigravity'));
   assert.equal(state.sessions.oc_private.id, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+});
+
+test('the first version\'s names keep working: agent "agy", agy* settings, AGY_HOME and agy-names.json', () => {
+  const runtime = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-former-'));
+  try {
+    fs.writeFileSync(path.join(runtime, 'agy-names.json'), JSON.stringify({ 'aaaaaaaa-0000-4000-8000-000000000001': '老名字' }));
+    const agent = createAgent({ agyBin: '/bin/agy', agyModel: 'gemini-4-neon-high', agyEffort: 'low', workspace: '/tmp/workspace' }, { env: {}, runtime });
+    assert.equal(agent.id, 'antigravity');
+    assert.deepEqual(agent.formerIds, ['agy']);
+    assert.equal(agent.models.resolve(), 'gemini-4-neon-high');
+    assert.equal(agent.efforts.resolve(), 'low');
+    assert(!fs.existsSync(path.join(runtime, 'agy-names.json')), 'the old names file is taken over');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(runtime, 'antigravity-names.json'), 'utf8'))['aaaaaaaa-0000-4000-8000-000000000001'], '老名字');
+    assert.equal(antigravityHome({ AGY_HOME: '/old/home' }), '/old/home');
+    assert.equal(antigravityHome({ ANTIGRAVITY_HOME: '/new/home', AGY_HOME: '/old/home' }), '/new/home');
+  } finally { fs.rmSync(runtime, { recursive: true, force: true }); }
+});
+
+test('a throwaway conversation is only cleaned up by a well-formed ID', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-cleanup-'));
+  try {
+    const keep = path.join(home, 'brain', 'keep');
+    fs.mkdirSync(keep, { recursive: true });
+    for (const id of ['..', '../..', 'keep', '', undefined]) cleanupTempConversation(home, id);
+    assert(fs.existsSync(keep), 'nothing outside one conversation is removed');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

@@ -10,7 +10,7 @@ import { agentId, channelId, loadAgent, loadChannel } from '../core/registry.mjs
 import { botConfigs } from '../core/bots.mjs';
 
 // Versions the current code was last verified against (see pjkp/ version records).
-export const TESTED = { 'claude-code': '2.1.322', 'lark-cli': '1.0.99', agy: '1.5.20' };
+export const TESTED = { 'claude-code': '2.1.322', 'lark-cli': '1.0.99', antigravity: '1.5.22' };
 
 function version(bin) {
   try {
@@ -45,7 +45,7 @@ export async function runDoctor({ root, backend, print = console.log }) {
 
   for (const bin of bins) {
     try { check(bin); } catch (error) { fail(error.code ? `not executable: ${bin}` : error.message); continue; }
-    const name = /lark/i.test(path.basename(bin)) ? 'lark-cli' : /claude/i.test(path.basename(bin)) ? 'claude-code' : /^agy(\.|$)/i.test(path.basename(bin)) ? 'agy' : path.basename(bin);
+    const name = /lark/i.test(path.basename(bin)) ? 'lark-cli' : /claude/i.test(path.basename(bin)) ? 'claude-code' : /^(agy|antigravity)(\.|$)/i.test(path.basename(bin)) ? 'antigravity' : path.basename(bin);
     const found = version(bin);
     if (!found) warn(`${bin}: --version failed`);
     else if (TESTED[name] && found !== TESTED[name]) warn(`${name} ${found}; this code was last verified with ${TESTED[name]}, check images, /sessions and /usage after upgrading`);

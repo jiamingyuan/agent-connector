@@ -1,6 +1,6 @@
 # agent-connector
 
-把聊天平台上的消息交给本机的编码 Agent 处理，再以机器人身份回复。当前支持的消息渠道是飞书（通过官方 `lark-cli`），Agent 是 Claude Code、Codex 或 Antigravity（`agy`）；渠道和 Agent 都是可替换的模块，可以按[接口](#架构与接口)扩展到 Slack、微信等。
+把聊天平台上的消息交给本机的编码 Agent 处理，再以机器人身份回复。当前支持的消息渠道是飞书（通过官方 `lark-cli`），Agent 是 Claude Code、Codex 或 Antigravity；渠道和 Agent 都是可替换的模块，可以按[接口](#架构与接口)扩展到 Slack、微信等。
 
 - 只处理配置中指定用户（owner，可配置多人）的消息：默认只收私聊，可选择允许他们在群聊中真实 @机器人。
 - 每个聊天有独立的 Agent 会话，通过会话 ID 续接上下文；私聊、各个群互不读取。同一聊天的消息串行执行，按消息 ID 去重；几个聊天进了同一个会话时，这个会话上的任务也一个个执行，后来的等前一个结束；没发出去的回复存在本地，自动重试。
@@ -22,8 +22,8 @@
 | `/temp [目录]` | 开一个临时会话：用法和 `/new` 一样（也可以带目录），但离开它时（`/new`、`/temp`、`/switch`）会自动删除，会话记录移到 `runtime/trash/`。回复首行显示“临时会话” | 排队 | Claude Code、Codex、Antigravity |
 | `/keep` | 把当前的临时会话保留为常规会话：之后离开不再删除，并像新会话一样自动起名 | 排队 | 全部 |
 | `/mode [模式名]` | 不带参数时查看当前权限模式和全部选项，带参数时切换（见[权限模式](#权限模式)） | 排队 | Claude Code、Codex、Antigravity |
-| `/model [名称]` | 不带参数时查看这个聊天使用的模型和可选项，带参数时切换；`/model default` 恢复默认。Claude Code 可写别名（`fable`、`opus`、`sonnet`、`haiku`）或完整模型名。写完整模型名时先试一次（一次很小的模型调用，几秒），模型不存在或账号不能用就回复“不存在”并保持原来的模型；别名不试。从下一条消息开始生效，只影响这个聊天，重启后保留 | 排队 | Claude Code、Codex、Antigravity |
-| `/effort [级别]` | 查看或切换推理深度（Claude Code / Antigravity：`low`、`medium`、`high`、`xhigh`、`max`）；`/effort default` 恢复默认。生效范围同 `/model` | 排队 | Claude Code、Codex、Antigravity |
+| `/model [名称]` | 不带参数时查看当前会话使用的模型和可选项，带参数时切换；`/model default` 恢复默认。Claude Code 可写别名（`fable`、`opus`、`sonnet`、`haiku`）或完整模型名。写完整模型名时先试一次（一次很小的模型调用，几秒），模型不存在或账号不能用就回复“不存在”并保持原来的模型；别名不试。从下一条消息开始生效。**跟着会话走**：只改当前会话，换到别的会话时用那个会话自己的设置，新会话从默认开始，同一会话在别的聊天里也用这个设置；重启后保留 | 排队 | Claude Code、Codex、Antigravity |
+| `/effort [级别]` | 查看或切换推理深度（Claude Code / Antigravity：`low`、`medium`、`high`、`xhigh`、`max`）；`/effort default` 恢复默认。和 `/model` 一样跟着会话走 | 排队 | Claude Code、Codex、Antigravity |
 | `/rename [名称]` | 重命名当前会话；不写名称时根据对话内容自动生成。改名后，回复首行的会话名、`/sessions` 列表和终端的会话列表都会用新名字。调用 Claude Code 自带的 `/rename` | 排队 | Claude Code、Codex、Antigravity |
 | `/compact [要点]` | 压缩当前会话的上下文，回复压缩前后的 token 数；会话 ID 不变，之后的消息基于压缩后的摘要继续。可附上摘要里要保留的重点，如 `/compact 保留 newdash 的设计决定`。调用 Agent 自带的 `/compact` | 排队 | Claude Code、Antigravity |
 | `/usage` | 查询订阅用量：当前会话窗口和本周的用量百分比与重置时间。调用本机 CLI 自带的 `/usage`，不消耗模型调用，也不保存会话 | 立即 | Claude Code、Codex、Antigravity |
@@ -53,7 +53,9 @@
 
 需要给你文件时（例如改好的幻灯片、生成的报告），Agent 把文件存到本轮专用的发件目录，回答发出后桥接程序再把文件逐个回复给你。每轮开始时提示里会写明这个目录，不用你指定。
 
-- 30 MB 以内（飞书聊天的上传上限）作为文件发出；超过 30 MB、不超过 1 GiB 的上传到机器人的飞书云空间，给提问的用户开通可管理权限，再在聊天里发链接。云空间还受租户的单文件上传上限约束（2026-11-07 实测的租户为 20 MB，机器人和用户身份相同），超出时机器人回复原因，文件留在本机。空文件不发；每次回答最多发 5 个，多出的、超限的会在回复里说明，并留在本机工作区的 `outbox/`。
+- 30 MB 以内（飞书聊天的上传上限）作为文件发出；超过 30 MB、不超过 1 GiB 的上传到机器人的飞书云空间，给提问的用户开通可管理权限，再在聊天里发链接。云空间还受租户的单文件上传上限约束：本机所用的租户 2026-11-26 实测正好 20 MiB（20,971,520 字节，机器人和用户身份相同，多 1 字节即报错 1061043），比聊天的 30 MB 还小，所以云空间这条路在这个租户上用不上。这种情况在配置里写 `driveMaxMB`（见下表），不超过 30 时不再尝试云空间。
+- **下载链接（`fileLinks`）**：云空间用不上或拒收时，机器人自己提供下载：把文件放在本机 `runtime/links/`，在一个只对内的地址上（例如 Docker 网络的网关 `172.18.0.1:8799`）提供下载，再由反向代理（例如 Cloudflare Tunnel 加一个公网域名）放到公网，聊天里发一个不可猜的链接，默认 7 天后失效，失效后文件自动删除。只有 Agent 放进发件目录、超过 30 MB 的文件会这样发出；拿到链接的人都能下载，像云盘的分享链接一样。配置见下表的 `fileLinks`，`/test link` 会经公网地址实际取回一次。
+- 两者都没有时，超过 30 MB 的文件直接说明发不出去，并在每轮的发件说明里告诉 Agent 每个文件最多 30 MB、超过的先压缩（例如压缩 PPT、Word 里的图片）或拆分。空文件不发；每次回答最多发 5 个，多出的、超限的会在回复里说明，并留在本机工作区的 `outbox/`。
 - 上传云空间需要在飞书开发者后台为应用开通权限 `drive:file:upload`、`drive:drive.metadata:readonly` 和 `docs:permission.member:create`；没开通时机器人会回复缺少的权限，文件留在本机。
 - 只发普通文件，不发文件夹和链接；发送失败会和文字回复一样重试，发出后本机副本即删除。
 - 只在这一轮成功完成后才发送；进入其他会话（`/switch`）后同样可用。
@@ -105,7 +107,7 @@ Claude Code 默认使用 `auto` 模式。`config.json` 的 `claudePermissionMode
 
 **临时会话**：只想随口问几句、不想在列表里留下一个会话时，发 `/temp`。它和普通会话一样可以连续对话，回复首行会标明“临时会话”，在 `/sessions` 里带“临时”标记。离开它时自动删除（和 `/delete` 一样是移到 `runtime/trash/`，可以手动恢复）；聊到一半觉得值得留下，发 `/keep`，它就变成常规会话。以下情况不会删除，并会在回复里说明：还有别的聊天正在用这个会话、它在终端里开着、Agent 不支持删除会话记录。临时会话没有时限，服务重启后仍然有效，直到你离开它。
 
-- `/sessions` 把这个聊天自己的会话和其他会话放在同一个列表里，按最近活动排序，显示会话名、目录、最近活动，并标注“当前”“终端打开中 / 终端执行中”。默认列出终端或 IDE 里开启的会话和已命名的会话（桥接程序创建的会话第一次回答后会自动起名）；`/sessions all` 还会列出未命名的 `claude -p` 脚本会话，`/sessions 关键词` 按名称、目录或 ID 筛选。
+- `/sessions` 把这个聊天自己的会话和其他会话放在同一个列表里，全部列出（最多 200 个），按最近活动排序，显示会话名、目录、最近活动，并标注“当前”“终端打开中 / 终端执行中”。默认列出终端或 IDE 里开启的会话和已命名的会话（桥接程序创建的会话第一次回答后会自动起名）；`/sessions all` 还会列出未命名的 `claude -p` 脚本会话，`/sessions 关键词` 按名称、目录或 ID 筛选。
 - 会话名依次取 `/rename` 设置的名称、Claude Code 自动生成的标题、第一条提问。
 - 机器人发出的每条消息首行都是当前会话名和权限模式，例如 `**agent-connector** -- auto mode`，换行后是回复内容；纯文本回复格式下写成 `【会话名】 -- auto mode`。新会话第一次回答后会自动起名（调用 Claude Code 自带的 `/rename`，根据对话生成，每个会话只起一次），之前显示为“新会话”；用 `/rename` 可以随时改。
 - 前情梗概在原会话的临时分支上生成（`--fork-session --no-session-persistence`，不带工具和 MCP），不写入任何会话记录；生成失败时改发最近一轮提问和回复的摘录。
@@ -119,7 +121,7 @@ Claude Code 默认使用 `auto` 模式。`config.json` 的 `claudePermissionMode
 
 - 会话的写法和 `/switch` 一样：`/sessions` 列表里的编号、会话 ID 开头几位或完整会话名。会话名里可以有空格，按能匹配上的最长会话名来切分，剩下的是正文。
 - 正文发给那个会话，回答出现在这条消息的**话题**里，卡片标题是那个会话的名字。之后在这个话题里发的消息都进那个会话；话题外，这个聊天的当前会话不变。
-- 话题沿用所在聊天的权限模式、模型和推理深度；在话题里用 `/mode`、`/model`、`/effort` 改的也是整个聊天的设置。话题里可以用 `/stop`、`/rename`、`/compact`、`/status`；`/new`、`/temp`、`/keep`、`/dir`、`/switch`、`/to`、`/test` 要回到主聊天里发。
+- 话题沿用所在聊天的权限模式，在话题里用 `/mode` 改的是整个聊天的设置；模型和推理深度跟着会话走，话题用它所在会话的设置，在话题里用 `/model`、`/effort` 改的是那个会话的设置。话题里可以用 `/stop`、`/rename`、`/compact`、`/status`；`/new`、`/temp`、`/keep`、`/dir`、`/switch`、`/to`、`/test` 要回到主聊天里发。
 - 冲突处理和 `/switch` 相同：会话正在终端里执行任务、或正由别的机器人开着时不能发；和主聊天碰巧是同一个会话时排队执行。
 - 话题只在用着的时候占住会话：话题里的消息在运行或排队时，以及最后一条消息或回答之后 10 分钟内（`threadHoldMinutes`），别的机器人不能 `/switch`、`/to` 进这个会话，也删不掉它。10 分钟没有新消息就释放。之后在话题里再发消息，会重新占住会话并接着它的上下文继续（每条消息本来就是续接会话，中间别处在这个会话里说过的也都在），同时重新计时；如果这时会话正被别的机器人用着，会回复“这个话题暂时接不上”，等对方空下来再发。话题和会话的对应一直保留，隔多久回复都能接上。
 - 只能在私聊里用，以免把其他会话的内容发到群里；渠道要支持话题（飞书支持）。不是用 `/to` 开的话题，里面的消息照常属于这个聊天。
@@ -166,9 +168,9 @@ Claude Code 默认使用 `auto` 模式。`config.json` 的 `claudePermissionMode
 
 **Agent 模块**
 
-| 功能 | Claude Code | Codex | Antigravity (`agy`) | `/test` 项目名 |
+| 功能 | Claude Code | Codex | Antigravity | `/test` 项目名 |
 | --- | --- | --- | --- | --- |
-| 对话、续接会话 | 已完成 | 已开发 | 已完成（实测 `agy 1.5.20`） | `turn`、`resume` |
+| 对话、续接会话 | 已完成 | 已开发 | 已完成（实测 Antigravity CLI 1.5.20） | `turn`、`resume` |
 | 在会话自己的目录里运行，并带上工作区说明 | 已完成（真实使用） | 已开发 | 已完成 | `turn` |
 | 看图片 | 已完成 | 已开发 | 已完成 | `image` |
 | 读收到的文件 | 已完成 | 已开发 | 已完成 | `file` |
@@ -177,6 +179,7 @@ Claude Code 默认使用 `auto` 模式。`config.json` 的 `claudePermissionMode
 | 切换模型 `/model` | 已完成 | 已开发 | 已完成 | `model` |
 | `/model` 写了不存在的模型时提示“不存在”，不切换 | 已完成（用真实的 Claude Code 走过：写错的名字被拦下并带上原因，正确的名字照常切换） | 已开发 | 已完成 | `model-check` |
 | 推理深度 `/effort` | 已完成 | 已开发 | 已完成 | `effort` |
+| 模型和推理深度跟着会话走（不再按聊天） | 已完成（2026-12-03 用真实的 Claude Code 走过：会话 A 设 haiku、新会话用默认 sonnet、切回 A 又是 haiku） | 已开发 | 已完成（同日用真实的 Antigravity CLI 1.5.22 走过，Gemini 4 Neon / Carbon） | 无（中枢逻辑，Agent 每轮收到模型和推理深度） |
 | 卡片上的模型、上下文、额度、本轮用量 | 已完成 | 已开发 | 已完成（模型、上下文、本轮用量；额度通过 `/usage` 查） | `stats` |
 | `/rename` 改名、新会话自动起名 | 已完成 | 已开发 | 已完成 | `rename` |
 | `/sessions` 会话列表 | 已完成 | 已开发 | 已完成（需 Node.js 22.5+ 内置 `node:sqlite`） | `sessions` |
@@ -194,7 +197,7 @@ Claude Code 默认使用 `auto` 模式。`config.json` 的 `claudePermissionMode
 | 机器人开的会话在终端里也能找到 | 已完成 | 已开发 | 已完成 | `resume-list`（Claude Code）、`record`（Codex / Antigravity） |
 | 接入测试 `/test` 的 Agent 测试项 | 已完成 | 已开发 | 已完成（19/19 通过） | 全部 |
 
-Codex 一列全部没有用真实的 Codex 运行过（见 [Codex](#codex)）；Antigravity 一列于 2026-11-29 用真实的 `agy 1.5.18` / `1.5.20` 跑通全部 19 项 Agent 接入测试及真实飞书实测（见 [Antigravity（agy）](#antigravityagy)）。
+Codex 一列全部没有用真实的 Codex 运行过（见 [Codex](#codex)）；Antigravity 一列于 2026-11-29 用真实的 Antigravity CLI 1.5.18 / 1.5.20 跑通全部 19 项 Agent 接入测试及真实飞书实测（见 [Antigravity](#antigravity)）。
 
 **渠道模块**
 
@@ -207,12 +210,13 @@ Codex 一列全部没有用真实的 Codex 运行过（见 [Codex](#codex)）；
 | 富文本回复 | 已完成 | `rich` |
 | 卡片回复 | 已完成 | `card` |
 | 发回文件（30 MB 以内） | 已完成 | `send-file` |
-| 超过 30 MB 的文件经云空间发回 | 已开发（当前租户云空间单文件上限约 20 MB，没有通过） | `drive` |
+| 超过 30 MB 的文件经云空间发回 | 已开发（当前租户云空间单文件上限实测正好 20 MiB，2026-11-26，没有通过；本机配置 `driveMaxMB: 20`，不再尝试） | `drive` |
+| 超过 30 MB 的文件发下载链接（机器人自己提供，经反向代理到公网） | 已开发（本机经 Docker 网络实测下载 35 MB 正确；公网域名尚未配置） | `link` |
 | 接收图片 | 已完成（真实使用，2026-11-12） | `get-image` |
 | 接收文件 | 已完成（真实使用，2026-11-11） | `get-file` |
 | 撤回消息后中断 | 已完成（真实使用，2026-11-11；读取撤回状态当天测过） | `recall-read`、`recall` |
 | 按 ID 读取消息 | 已完成 | `fetch` |
-| 话题：回复开在话题里、话题里的消息带上话题（`/to` 用） | 已开发（真实飞书里卡片、文件、文字都能发进话题；收到的话题消息带 `thread_id` 和 `root_id`，但新代码还没有接过真实的话题消息） | `thread`、`thread-receive` |
+| 话题：回复开在话题里、话题里的消息带上话题（`/to` 用） | 已完成（2026-11-16 上线后用户在真实飞书里用 `/to` 开话题、在话题里继续对话；卡片、文件、文字都能发进话题） | `thread`、`thread-receive` |
 | 多个机器人共用一个 Agent | 已完成（Sophia、Cora 两个飞书应用同时在线） | 无 |
 | 多个授权用户 | 已完成（真实使用，2026-11-12：第二位用户私聊问答、改名、切换、删除会话都正常） | 无 |
 | 接入测试 `/test`：首次接入的询问、聊天里的交互步骤 | 已开发（测试项已直接运行通过，聊天里的 `/test` 流程还没有在真实飞书里走过） | 全部 |
@@ -221,7 +225,7 @@ Codex 一列全部没有用真实的 Codex 运行过（见 [Codex](#codex)）；
 
 ```text
 消息渠道 channel  ──消息──▶  中枢 hub  ──一轮对话──▶  Agent 适配器 agent
-lark-channel/     ◀──回复──  core/     ◀──最终回答──  claude-code-agent/、codex-agent/、agy-agent/
+lark-channel/     ◀──回复──  core/     ◀──最终回答──  claude-code-agent/、codex-agent/、antigravity-agent/
 ```
 
 | 目录 | 职责 |
@@ -231,7 +235,7 @@ lark-channel/     ◀──回复──  core/     ◀──最终回答──  
 | `lark-channel/` | 飞书：`lark-cli` 长连接收 `im.message.receive_v1`、过滤非 owner 和过期消息、去掉 @机器人、发回复、加表情、下载图片。`lark-cli` 1.0.98 起拒绝把下载写到 `/root` 下，图片先下载到系统临时目录中的私有目录（700），检查格式和大小后复制到工作区 `attachments/`，再删除临时目录。 |
 | `claude-code-agent/` | Claude Code：运行对话、权限模式、`/rename`、`/compact`、`/usage`、本机会话列表与前情梗概。 |
 | `codex-agent/` | Codex：运行对话（文字、图片、文件）、`/mode`、`/model`、`/effort`、`/usage`、`/rename`、会话列表与切换、`/delete`，见 [Codex](#codex)。`cli.mjs` 是命令行参数和事件，`sessions.mjs` 读 Codex 的会话记录。 |
-| `agy-agent/` | Antigravity CLI（`agy`）：运行对话（文字、图片、文件）、`/mode`、`/model`、`/effort`、`/usage`、`/compact`、`/rename`、会话列表与切换、`/delete`，见 [Antigravity（agy）](#antigravityagy)。 |
+| `antigravity-agent/` | Antigravity CLI（命令名 `agy`）：运行对话（文字、图片、文件）、`/mode`、`/model`、`/effort`、`/usage`、`/compact`、`/rename`、会话列表与切换、`/delete`，见 [Antigravity（agy）](#antigravityagy)。 |
 | `service.mjs`、`service/` | 服务管理（systemd / launchd / 内置守护进程）与 `doctor` 检查，见[长期运行](#长期运行)。 |
 | `example-agent/` | 模板：不依赖外部程序的回声 Agent，复制改名即可开始接入；也可配置 `"agent": "example"` 不花模型额度地测试渠道。 |
 
@@ -291,23 +295,25 @@ lark-channel/     ◀──回复──  core/     ◀──最终回答──  
 ```bash
 cp config.claude.example.json config.json   # Claude Code
 cp config.example.json config.json          # 或 Codex
-cp config.agy.example.json config.json      # 或 Antigravity (agy)
+cp config.antigravity.example.json config.json   # 或 Antigravity
 ```
 
 | 字段 | 说明 |
 | --- | --- |
-| `agent` | `claude-code`、`codex`、`agy` 或 `example`（模板回声 Agent）。旧字段 `backend`（`claude` / `codex`）仍然有效；都省略时使用 Codex。 |
+| `agent` | `claude-code`、`codex`、`antigravity` 或 `example`（模板回声 Agent）。旧字段 `backend`（`claude` / `codex`）和旧名 `agy` 仍然有效；都省略时使用 Codex。 |
 | `channel` | 目前只有 `lark`，省略时即为 `lark`。 |
 | `profile` | 飞书 CLI 的应用 profile。 |
 | `ownerOpenId` / `ownerOpenIds` | 允许向机器人发出请求的用户 open ID：一个用 `ownerOpenId`，多个用数组 `ownerOpenIds`，可同时写。名单里的每个人都被完全信任：他们驱动同一个 Agent、拥有本机同样的权限，也能用 `/sessions` 看到并进入本机的会话；每个人的私聊各有独立的会话。 |
 | `botName` | 机器人展示名称，用于回复和说明。 |
-| `larkBin` / `claudeBin` / `codexBin` / `agyBin` | 对应可执行文件路径，只需填写所选模块用到的。也可以写 `.js` / `.mjs` / `.cjs` 脚本，由 Node.js 运行。Windows 上的写法见[长期运行](#长期运行)。 |
+| `larkBin` / `claudeBin` / `codexBin` / `antigravityBin` | 对应可执行文件路径，只需填写所选模块用到的。也可以写 `.js` / `.mjs` / `.cjs` 脚本，由 Node.js 运行。Windows 上的写法见[长期运行](#长期运行)。 |
 | `workspace` | Agent 的工作区绝对路径；收到的图片保存在其中的 `attachments/`。 |
 | `maxFileBytes` | 收文件的单个大小上限（字节），省略时为 100 MiB。发回文件不受此项影响（30 MB 以内直接发，更大的经云空间发链接，最多 1 GiB）。 |
 | `sessionDir` | 新会话的工作目录，省略时为运行用户的主目录（Codex 省略时为 `workspace`，见 [Codex](#codex)），会话记录因此与终端里的会话放在一起。会话在此目录之外运行时，`workspace/CLAUDE.md` 会作为附加系统提示传给 Claude Code。 |
 | `maxEventAgeMs` | 接受消息的最大年龄，单位毫秒。 |
 | `turnTimeoutMs` | 单条任务的最长运行时间，单位毫秒；前情梗概最多 5 分钟。 |
 | `threadHoldMinutes` | 可选，`/to` 话题在最后一条消息或回答之后占住会话多少分钟（默认 10），之后别的机器人可以用这个会话。 |
+| `fileLinks` | 可选，超过 30 MB 的文件用机器人自己提供的下载链接发出：`{ "baseUrl": "https://files.example.com", "listen": "172.18.0.1:8799", "days": 7, "maxMB": 2048 }`。`listen` 是机器人提供下载的地址，只应对内（反向代理能访问即可）；`baseUrl` 是反向代理对外的地址；`days` 是链接有效天数；`maxMB` 是单个文件上限。 |
+| `driveMaxMB` | 可选，飞书：租户允许上传到云空间的单个文件大小（MB），省略时按 1024。不超过 30 时不再经云空间发链接，超过 30 MB 的文件直接说明发不出去，并提示 Agent 把文件控制在 30 MB 以内。 |
 | `recallCheckMs` | 可选，处理一条消息期间每隔多久查一次它是否被撤回，单位毫秒，省略时为 5000；只用于没有撤回事件的渠道（如飞书）。 |
 | `allowGroupMentions` / `botOpenId` | 群聊默认关闭；开启时须提供本机器人正确的 open ID，并在飞书启用相应事件权限。 |
 | `replyFormat` | `card`：飞书卡片（见下）；`markdown`：飞书富文本，首行写会话名和权限模式；其他值为纯文本。 |
@@ -344,19 +350,19 @@ Codex 模块按 Codex 0.167.2 的源码（`codex exec` 的参数、事件和会�
 
 `skip_host_skill_discovery` 是 Codex CLI 开发中功能，CLI 版本变化后需验证兼容性。
 
-### Antigravity（agy）
+### Antigravity
 
-Antigravity 模块基于本机 `agy` CLI（`--input-format stream-json --output-format stream-json`），已用真实 `agy 1.5.18` / `1.5.20` 通过全部 19 项 Agent 接入测试并在飞书实测通过。和 Claude Code 模块的差别：
+Antigravity 模块基于本机的 Antigravity CLI（命令名 `agy`，`--input-format stream-json --output-format stream-json`），配置项都以 `antigravity` 开头（`antigravityBin`、`antigravityMode`、`antigravityModel`、`antigravityEffort`、`antigravityAllowedTools`，数据目录可用 `ANTIGRAVITY_HOME` 指定）；第一版的名字（`"agent": "agy"`、`agyBin` 等、`AGY_HOME`）仍然有效。已用真实 Antigravity CLI 1.5.18 / 1.5.20 通过全部 19 项 Agent 接入测试并在飞书实测通过。和 Claude Code 模块的差别：
 
 | 项目 | Antigravity 的做法 |
 | --- | --- |
-| 权限模式（`/mode`，默认值 `agyMode`） | `accept-edits`（默认，开启终端沙箱 `proceed-in-sandbox` 并自动接受工作区文件编辑，适用所有账号）、`auto`（需账号支持并开启沙箱）、`plan`（只读规划）、`bypassPermissions`（简写 `bypass`，跳过权限检查，仅私聊可用）。可配 `agyAllowedTools` 传入 `permissions.allow` 规则；发件目录 `outbox` 会自动通过 `--settings` 临时授予 `write_file` 权限。 |
-| 模型与推理深度 | `/model` 接受 `agy models` 列出的模型名（默认值 `agyModel`），切换前会用 `--mode plan` 试跑一次校验并清理临时会话，未知模型直接拦下；`/effort` 为 `low`、`medium`、`high`、`xhigh`、`max`（默认值 `agyEffort`）。 |
+| 权限模式（`/mode`，默认值 `antigravityMode`） | `accept-edits`（默认，开启终端沙箱 `proceed-in-sandbox` 并自动接受工作区文件编辑，适用所有账号）、`auto`（需账号支持并开启沙箱）、`plan`（只读规划）、`bypassPermissions`（简写 `bypass`，跳过权限检查，仅私聊可用）。可配 `agyAllowedTools` 传入 `permissions.allow` 规则；发件目录 `outbox` 会自动通过 `--settings` 临时授予 `write_file` 权限。 |
+| 模型与推理深度 | `/model` 接受 `agy models` 列出的模型名（默认值 `antigravityModel`），切换前会用 `--mode plan` 试跑一次校验并清理临时会话，未知模型直接拦下；`/effort` 为 `low`、`medium`、`high`、`xhigh`、`max`（默认值 `agyEffort`）。 |
 | 图片和文件 | `agy` 的 `stream-json` 输入只接受文字块，收到的图片与文件所在目录会通过 `--add-dir` 放开，并在提示中给出本地路径供 `view_file` 读取。 |
 | 工作区说明 | 会话在 `workspace` 外运行时，自动读取 `workspace/AGENTS.md` 并作为附加说明随本轮输入传入。 |
 | `/usage` | 调用 `agy -p /usage --output-format stream-json`，按模型分组返回 5 小时与本周剩余配额和重置时间，不消耗模型调用。 |
 | `/compact` | 调用 `agy -p "/compact ..." --resume <id>` 执行原生上下文压缩，会话 ID 不变。 |
-| `/rename` | `agy` 打印模式不支持 `/rename`，名称保存在 `runtime/agy-names.json` 中用于回复首行和 `/sessions` 列表；不写名称时取首条提问开头。 |
+| `/rename` | `agy` 打印模式不支持 `/rename`，名称保存在 `runtime/antigravity-names.json` 中（第一版的 `agy-names.json` 会自动接过来）用于回复首行和 `/sessions` 列表；不写名称时取首条提问开头。 |
 | `/sessions`、`/switch`、`/delete` | 读 `~/.gemini/antigravity-cli/`（可用 `AGY_HOME` 覆盖）下的 `conversation_summaries.db`（需 Node.js 22.5+ 内置 `node:sqlite`）和 `brain/<id>/.system_generated/logs/transcript.jsonl`；前情梗概从 transcript 摘录在临时 `plan` 会话里生成并在结束后自动清理，不改动原会话。 |
 
 ## 长期运行

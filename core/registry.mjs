@@ -3,7 +3,7 @@
 const agents = {
   'claude-code': () => import('../claude-code-agent/index.mjs'),
   codex: () => import('../codex-agent/index.mjs'),
-  agy: () => import('../agy-agent/index.mjs'),
+  antigravity: () => import('../antigravity-agent/index.mjs'),
   // Template and smoke-test agent: echoes the request, needs no external program.
   example: () => import('../example-agent/index.mjs'),
 };
@@ -11,10 +11,12 @@ const channels = {
   lark: () => import('../lark-channel/index.mjs'),
 };
 
-// config.agent picks the agent; the older config.backend ("claude" / "codex") still works.
+// config.agent picks the agent; the older config.backend ("claude" / "codex") still works, and so do
+// former agent names ("agy", now "antigravity").
+const FORMER = { claude: 'claude-code', agy: 'antigravity' };
 export function agentId(config) {
   const value = config.agent || config.backend || 'codex';
-  return value === 'claude' ? 'claude-code' : value;
+  return FORMER[value] || value;
 }
 export const channelId = config => config.channel || 'lark';
 

@@ -1,4 +1,4 @@
-// Agent adapter: local Antigravity CLI (`agy`). Implements the agent interface in core/README.md,
+// Agent adapter: local Antigravity CLI (the `agy` command). Implements the agent interface in core/README.md,
 // plus modes (/mode), models (/model), efforts (/effort), usage (/usage), compact (/compact),
 // rename (/rename) and sessions (/sessions, /switch, /delete).
 import fs from 'node:fs';
@@ -8,18 +8,22 @@ import { needsSession } from '../core/selftest.mjs';
 import { filterSessions, pickSession, timeAgo, formatSessionList } from '../core/session-list.mjs';
 import { permissionModes, permissionMode, findPermissionMode, findModel, effortLevels, findEffort,
   turnArgs, turnInput, recapArgs, recapInput, usageArgs, compactArgs, modelCheckArgs,
-  createEventParser, parseEvent, parseUsageEvent, createCompactParser, modelVerdict } from './cli.mjs';
-import { agyHome, conversationFile, listSessions, runningSessions, sessionDigest, sessionStats,
+  createEventParser, parseEvent, parseUsageEvent, createCompactParser, modelVerdict, setting } from './cli.mjs';
+import { antigravityHome, conversationFile, listSessions, runningSessions, sessionDigest, sessionStats,
   promptName, transcriptExcerpt, trashSession, cleanupTempConversation } from './sessions.mjs';
 
 export { turnArgs, turnInput, parseEvent, effortLevels, permissionModes };
-export const requiredBins = config => [config.agyBin];
+export const requiredBins = config => [setting(config, 'Bin')];
 
 export function createAgent(config, { env, runtime }) {
   const displayName = 'Antigravity';
-  const home = agyHome(env);
-  // Names given through the bridge (agy print mode does not expose `/rename`).
-  const namesFile = path.join(runtime, 'agy-names.json');
+  const home = antigravityHome(env);
+  const bin = setting(config, 'Bin');
+  // Names given through the bridge (agy print mode does not expose `/rename`). The first version
+  // kept them in agy-names.json; that file is taken over once.
+  const namesFile = path.join(runtime, 'antigravity-names.json');
+  const formerNames = path.join(runtime, 'agy-names.json');
+  try { if (!fs.existsSync(namesFile) && fs.existsSync(formerNames)) fs.renameSync(formerNames, namesFile); } catch { /* read-only runtime */ }
   const names = () => { try { return JSON.parse(fs.readFileSync(namesFile, 'utf8')); } catch { return {}; } };
   function saveName(id, name) {
     const temp = `${namesFile}.${process.pid}.tmp`;
@@ -28,7 +32,9 @@ export function createAgent(config, { env, runtime }) {
   }
 
   return {
-    id: 'agy',
+    id: 'antigravity',
+    // What it was called before; the hub carries over what it kept under that name.
+    formerIds: ['agy'],
     displayName,
     instructionsName: 'AGENTS.md',
     capabilities: { images: true, files: true },
@@ -36,7 +42,7 @@ export function createAgent(config, { env, runtime }) {
       const args = turnArgs(config, sessionId, { images, mode, model, effort, files, cwd, outbox });
       const input = turnInput(text, images, instructionsFile);
       return runCliTurn({
-        bin: config.agyBin,
+        bin,
         args,
         input,
         cwd: cwd || config.workspace,
@@ -57,12 +63,12 @@ export function createAgent(config, { env, runtime }) {
     },
     models: {
       descriptions: {},
-      resolve: override => override || config.agyModel,
+      resolve: override => override || setting(config, 'Model'),
       find: findModel,
-      hint: '写 agy models 列出的模型名，如 gemini-3.8-flash-low',
+      hint: '写 agy models 列出的模型名，如 gemini-4-neon-high',
       check: async (model, { timeoutMs } = {}) => {
         const outcome = await runCliEvents({
-          bin: config.agyBin,
+          bin,
           args: modelCheckArgs(model),
           input: '',
           cwd: config.workspace,
@@ -76,11 +82,11 @@ export function createAgent(config, { env, runtime }) {
     },
     efforts: {
       descriptions: effortLevels,
-      resolve: override => override || config.agyEffort,
+      resolve: override => override || setting(config, 'Effort'),
       find: findEffort,
     },
     selfTest: {
-      model: 'gemini-3.8-flash-low',
+      model: 'gemini-4-neon-low',
       effort: 'low',
       checks: [
         { id: 'record', title: '读取 Antigravity 的会话记录', when: needsSession, run(context) {
@@ -91,10 +97,10 @@ export function createAgent(config, { env, runtime }) {
         } },
       ],
     },
-    usage: () => runCliQuery({ bin: config.agyBin, args: usageArgs(), input: '', cwd: config.workspace, env, parse: parseUsageEvent }),
+    usage: () => runCliQuery({ bin, args: usageArgs(), input: '', cwd: config.workspace, env, parse: parseUsageEvent }),
     usageLabel: '查看 Antigravity 模型配额和重置时间',
     compact: ({ sessionId, cwd, instructions, timeoutMs, onStats }) => runCliTurn({
-      bin: config.agyBin,
+      bin,
       args: compactArgs(sessionId, instructions),
       input: '',
       cwd: cwd || config.workspace,
@@ -114,7 +120,7 @@ export function createAgent(config, { env, runtime }) {
       return { cancel() {}, result };
     },
     sessions: {
-      list: ({ exclude }) => listSessions({ home, exclude, names: names() }),
+      list: ({ exclude }) => listSessions({ home, exclude, names: names(), workspace: config.workspace }),
       filter: filterSessions,
       pick: pickSession,
       running: () => runningSessions(home),
@@ -131,7 +137,7 @@ export function createAgent(config, { env, runtime }) {
         if (!excerpt) return { cancel() {}, result: Promise.reject(new Error('找不到该会话的对话记录')) };
         let tempId;
         const job = runCliTurn({
-          bin: config.agyBin,
+          bin,
           args: recapArgs(config),
           input: recapInput(excerpt),
           cwd: cwd || config.workspace,

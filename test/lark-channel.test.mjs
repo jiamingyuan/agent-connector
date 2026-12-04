@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { eventDecision, messageText, replyArgs, cardReplyArgs, fileReplyArgs, allowedUsers } from '../lark-channel/protocol.mjs';
-import { normalize } from '../lark-channel/index.mjs';
+import { normalize, driveLimitBytes } from '../lark-channel/index.mjs';
 
 const now = Date.now();
 const config = { ownerOpenId: 'ou_owner', maxEventAgeMs: 300_000, workspace: '/tmp/workspace' };
@@ -69,4 +69,11 @@ test('a reply that opens a thread is sent with --reply-in-thread, in every form'
     assert(args.includes('--reply-in-thread'), args.join(' '));
   }
   assert(!replyArgs(entry).includes('--reply-in-thread'));
+});
+
+test('the Drive link limit follows driveMaxMB, never above 1 GiB', () => {
+  assert.equal(driveLimitBytes({}), 1024 * 1024 * 1024);
+  assert.equal(driveLimitBytes({ driveMaxMB: 20 }), 20 * 1024 * 1024);
+  assert.equal(driveLimitBytes({ driveMaxMB: 5000 }), 1024 * 1024 * 1024);
+  assert.equal(driveLimitBytes({ driveMaxMB: 'x' }), 1024 * 1024 * 1024);
 });

@@ -8,7 +8,8 @@ import { replyParts, replyKey, safeLabel, splitMarkdown } from './text.mjs';
 import { accessOf, within } from './bots.mjs';
 import { agentChecks, channelChecks, agentContext, runChecks, formatReport, tally, skip } from './selftest.mjs';
 
-const LIST_LIMIT = 10;
+// /sessions lists every session (up to this many, so one list stays a few messages long).
+const LIST_LIMIT = 200;
 const SUMMARY_TIMEOUT_MS = 5 * 60_000;
 const COMPACT_TIMEOUT_MS = 10 * 60_000;
 const RENAME_TIMEOUT_MS = 2 * 60_000;
@@ -58,7 +59,9 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
   state.listings ||= {};
   // modes: chat ID -> permission mode chosen with /mode; absent means the configured default.
   state.modes ||= {};
-  // models, efforts: chat ID -> model / reasoning effort chosen with /model, /effort; absent means the default.
+  // sessionChoices: session ID -> { model, effort } chosen with /model, /effort in that session; absent
+  // means the default. (Until 2026-12-03 they were kept per chat in models / efforts: chat ID -> value.)
+  state.sessionChoices ||= {};
   state.models ||= {};
   state.efforts ||= {};
   // pendingFiles: chat ID -> files received but not yet handed to the agent (see receiveFiles).
@@ -72,9 +75,23 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
   state.selftest.agents ||= {};
   state.selftest.bots ||= {};
   state.owners ||= {};
+  for (const former of agent.formerIds || []) {
+    if (state.selftest.agents[former] && !state.selftest.agents[agent.id]) state.selftest.agents[agent.id] = state.selftest.agents[former];
+    delete state.selftest.agents[former];
+  }
   // A config that gains `bots` keeps its chats: what was recorded before then belongs to the first bot.
   if (multi) for (const name of ['sessions', 'listings', 'modes', 'models', 'efforts', 'pendingFiles', 'pendingDeletes', 'dirs']) {
     for (const key of Object.keys(state[name])) if (!key.includes(':')) { state[name][`${firstBot.id}:${key}`] = state[name][key]; delete state[name][key]; }
+  }
+  // Per-chat choices move to the session the chat is in, so no session changes model or effort; a chat
+  // with no session yet keeps them for the session it starts next.
+  for (const [kind, store] of [['model', state.models], ['effort', state.efforts]]) {
+    for (const [chat, value] of Object.entries(store)) {
+      const record = state.sessions[chat];
+      if (record?.id) (state.sessionChoices[record.id] ||= {})[kind] ??= value;
+      else (state.sessions[chat] ||= {}).choices = { ...state.sessions[chat]?.choices, [kind]: value };
+      delete store[chat];
+    }
   }
   const seen = new Set(state.seen);
   const active = new Map();
@@ -225,8 +242,12 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
     const updatedAt = new Date().toISOString();
     if (current) {
       if (current.id !== id && current.file) current.file = sessions?.fileFor?.(current.file, id) ?? current.file;
-      Object.assign(current, { id, updatedAt });
+      Object.assign(current, { id, updatedAt, cwd: current.cwd || target.cwd });
+      // Model and effort chosen before the session existed become the session's own.
+      if (current.choices) { state.sessionChoices[id] = { ...state.sessionChoices[id], ...current.choices }; delete current.choices; }
     } else state.sessions[chatId] = { id, cwd: target.cwd, updatedAt };
+    // A session that continues under a new ID keeps its choices.
+    if (target.id && target.id !== id && state.sessionChoices[target.id] && !state.sessionChoices[id]) state.sessionChoices[id] = { ...state.sessionChoices[target.id] };
     // owners: session ID -> id of the bot whose chat started it (for bots limited to their own sessions).
     // A new session has no ID to continue; /temp leaves a record without one for it.
     if (!target.id) state.owners[id] = message.bot;
@@ -363,6 +384,7 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
       const session = sessions.list({ exclude: [] }).find(item => item.id === current.id);
       if (!session) return '临时会话没有留下记录。';
       sessions.trash(session, path.join(runtime, 'trash'));
+      delete state.sessionChoices[session.id];
       log('temp_session_deleted', { chatId: message.chat, messageId: message.id });
       return '临时会话已删除。';
     } catch (error) {
@@ -499,7 +521,8 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
   const sendLimit = channel => channel.fileReplies.linkMaxBytes || channel.fileReplies.maxBytes;
   function fileReplyLimits(channel) {
     const { maxBytes, linkMaxBytes } = channel.fileReplies;
-    return linkMaxBytes ? `超过 ${sizeText(maxBytes)} 的改为上传后发链接，每个最多 ${sizeText(linkMaxBytes)}` : `每个最多 ${sizeText(maxBytes)}`;
+    return linkMaxBytes ? `超过 ${sizeText(maxBytes)} 的改为发下载链接，每个最多 ${sizeText(linkMaxBytes)}`
+      : `每个最多 ${sizeText(maxBytes)}，超过的发不出去：PPT、Word 这类文件请先压缩里面的图片，必要时拆成几个文件`;
   }
   function removeIfEmpty(dir) {
     try { fs.rmdirSync(dir); } catch { /* not empty, or already gone */ }
@@ -516,7 +539,7 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
       if (!item.isFile()) { notes.push(`「${name}」不是普通文件（文件夹或链接），没有发送。`); continue; }
       const size = fs.statSync(file).size;
       if (!size) { notes.push(`「${name}」是空文件，没有发送。`); continue; }
-      if (size > sendLimit(channel)) { notes.push(`「${name}」（${sizeText(size)}）超过 ${sizeText(sendLimit(channel))}，没有发送，留在本机工作区的 outbox 目录。`); continue; }
+      if (size > sendLimit(channel)) { notes.push(`「${name}」（${sizeText(size)}）超过 ${sizeText(sendLimit(channel))}，没有发送，留在本机工作区的 outbox 目录。可以让我把它压缩到 ${sizeText(sendLimit(channel))} 以内再发（例如压缩 PPT、Word 里的图片），或拆成几个文件。`); continue; }
       if (queued >= OUTGOING_FILES_LIMIT) { notes.push(`「${name}」超出每次最多 ${OUTGOING_FILES_LIMIT} 个文件，没有发送，留在本机工作区的 outbox 目录。`); continue; }
       state.outbox.push({ messageId: message.id, chatId: message.chatId, ...(message.bot ? { bot: message.bot } : {}), ...inThread(message), userId: message.userId, file, name: item.name, kind: 'file',
         key: replyKey(message.uid, 'file', queued++), createdAt: Date.now() });
@@ -769,7 +792,7 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
     const trashRoot = path.join(runtime, 'trash');
     const done = [], failed = [];
     for (const { session } of chosen) {
-      try { done.push({ session, moved: sessions.trash(session, trashRoot) }); }
+      try { done.push({ session, moved: sessions.trash(session, trashRoot) }); delete state.sessionChoices[session.id]; }
       catch (error) {
         log('session_delete_error', { type: error.code || error.name });
         failed.push({ name: session.name, reason: error.code || error.name });
@@ -816,10 +839,19 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
   const parts = { mode: agent.modes, model: agent.models, effort: agent.efforts };
   const stores = { mode: state.modes, model: state.models, effort: state.efforts };
   const allowedOf = (kind, bot) => ({ mode: bot.access.modes, model: bot.access.models })[kind] || 'all';
+  // Model and effort belong to the session the chat is in (a /to thread: its own session); a session
+  // that does not exist yet keeps them on the chat's record. The permission mode stays per chat.
+  const SESSION_KINDS = new Set(['model', 'effort']);
+  function sessionChoicesOf(message, create = false) {
+    const record = state.sessions[message.chat];
+    if (record?.id) return create ? (state.sessionChoices[record.id] ||= {}) : state.sessionChoices[record.id] || {};
+    if (!create) return record?.choices || {};
+    return ((state.sessions[message.chat] ||= {}).choices ||= {});
+  }
   function inEffect(kind, message, own = true) {
     const part = parts[kind], allowed = allowedOf(kind, botOf(message));
     const usable = value => allowed === 'all' || allowed.includes(value);
-    const chosen = own ? stores[kind][settingsChat(message)] : undefined;
+    const chosen = !own ? undefined : SESSION_KINDS.has(kind) ? sessionChoicesOf(message)[kind] : stores[kind][settingsChat(message)];
     if (chosen && usable(chosen)) return part.resolve(chosen);
     const fallback = part.resolve();
     return usable(fallback) ? fallback : part.resolve(allowed[0]);
@@ -872,8 +904,8 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
   // Per-chat choices like /mode, for any agent that offers them (agent.models, agent.efforts). The
   // default is the agent's configured one, or whatever the agent itself uses when none is configured.
   const choices = {
-    model: { part: agent.models, store: state.models, label: '模型', command: '/model' },
-    effort: { part: agent.efforts, store: state.efforts, label: '推理深度', command: '/effort' },
+    model: { part: agent.models, label: '模型', command: '/model' },
+    effort: { part: agent.efforts, label: '推理深度', command: '/effort' },
   };
   function choice(kind, message, own = true) {
     if (!parts[kind]) return undefined;
@@ -890,10 +922,10 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
     const extra = allowed === 'all' ? [] : allowed.filter(name => !Object.hasOwn(part.descriptions, name)).map(name => `${name}${mark(name)}`);
     return [`当前${label}：${choiceName(current)}${current === fallback ? '（默认）' : `（${command} 切换）`}`, '',
       ...listed, ...extra, ...(listed.length || extra.length ? [''] : []),
-      `发送 ${command} 名称 切换${allowed === 'all' && part.hint ? `（${part.hint}）` : ''}，${command} default 恢复默认。只影响这个聊天的后续消息，重启后保留。`].join('\n');
+      `发送 ${command} 名称 切换${allowed === 'all' && part.hint ? `（${part.hint}）` : ''}，${command} default 恢复默认。设置跟着会话走：只影响当前会话，换到别的会话时用那个会话自己的设置，新会话从默认开始；重启后保留。`].join('\n');
   }
   async function changeChoice(message, kind, query) {
-    const { part, store, label, command } = choices[kind];
+    const { part, label, command } = choices[kind];
     if (!part) return reply(message, `${label}切换目前不支持 ${agentName}。`, kind);
     if (!query) return reply(message, choiceOverview(kind, message), kind);
     const bot = botOf(message), allowed = allowedOf(kind, bot);
@@ -916,7 +948,8 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
       }
       if (verdict?.ok !== true) unsure = `\n没能确认这个模型是否可用${verdict?.reason ? `（${verdict.reason}）` : ''}，已先切换；如果下一条消息报模型错误，再换一个。`;
     }
-    if (value === fallback) delete store[settingsChat(message)]; else store[settingsChat(message)] = value;
+    const kept = sessionChoicesOf(message, true);
+    if (value === fallback) delete kept[kind]; else kept[kind] = value;
     // Until the next answer reports the model it really ran on, the header shows the one just chosen
     // (none when the choice is the agent's own default), not the one the session last ran on.
     const session = state.sessions[message.chat];
@@ -926,7 +959,7 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
     }
     save();
     log(`${kind}_changed`, { chatId: message.chat, messageId: message.id, [kind]: value || 'default' });
-    return reply(message, `已将${label}切换为 ${choiceName(value)}${value === fallback ? '（默认）' : ''}${part.descriptions[value] ? `：${part.descriptions[value]}` : ''}。从下一条消息开始生效${value === fallback ? '' : `，${command} default 可恢复默认`}。${unsure}`, kind);
+    return reply(message, `已将当前会话的${label}切换为 ${choiceName(value)}${value === fallback ? '（默认）' : ''}${part.descriptions[value] ? `：${part.descriptions[value]}` : ''}。从下一条消息开始生效${value === fallback ? '' : `，${command} default 可恢复默认`}。${unsure}`, kind);
   }
   const choiceLabel = (kind, message) => `${choiceName(choice(kind, message))}${choice(kind, message) === choice(kind, message, false) ? '（默认）' : `（${choices[kind].command} 切换）`}`;
 

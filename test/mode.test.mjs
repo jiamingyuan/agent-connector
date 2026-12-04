@@ -66,19 +66,20 @@ test('/model and /effort switch this chat from the next message on, and default 
   const { replies, calls, state } = await runBridge(t, async () => ({ events: steps.map(content => ({ ...privateEvent, content })) }));
   const text = replies.map(r => r.text);
   assert(text[0].startsWith('当前模型：Claude Code 默认（默认）') && text[0].includes('sonnet：') && text[0].includes('/model default 恢复默认'), text[0]);
-  assert.match(text[2], /^已将模型切换为 sonnet：.*从下一条消息开始生效，\/model default 可恢复默认。$/);
-  assert.match(text[3], /^已将推理深度切换为 max：/);
+  assert.match(text[2], /^已将当前会话的模型切换为 sonnet：.*从下一条消息开始生效，\/model default 可恢复默认。$/);
+  assert.match(text[3], /^已将当前会话的推理深度切换为 max：/);
   assert(text[4].includes('模型：sonnet（/model 切换）') && text[4].includes('推理深度：max（/effort 切换）'), text[4]);
   assert(text[6].startsWith('没有「gpt 5」这个模型。') && text[6].includes('当前模型：sonnet（/model 切换）'), text[6]);
   assert(text[7].startsWith('没有「ultra」这个推理深度。') && text[7].includes('low：'), text[7]);
   assert.equal(text[8], '当前模型已经是 sonnet。');
-  assert.match(text[9], /^已将模型切换为 claude-haiku-5-5。/);
-  assert.match(text[11], /^已将模型切换为 Claude Code 默认（默认）。从下一条消息开始生效。$/);
-  assert.match(text[12], /^已将推理深度切换为 Claude Code 默认（默认）。/);
+  assert.match(text[9], /^已将当前会话的模型切换为 claude-haiku-5-5。/);
+  assert.match(text[11], /^已将当前会话的模型切换为 Claude Code 默认（默认）。从下一条消息开始生效。$/);
+  assert.match(text[12], /^已将当前会话的推理深度切换为 Claude Code 默认（默认）。/);
   assert(text[14].includes('/model [名称]') && text[14].includes('/effort [级别]'));
   assert.deepEqual(calls.filter(call => !call.input.startsWith('/rename')).map(call => [call.input.split('\n')[0], flag(call, '--model'), flag(call, '--effort')]),
     [['第一条', null, null], ['第二条', 'sonnet', 'max'], ['第三条', 'claude-haiku-5-5', 'max'], ['第四条', null, null]]);
-  assert.deepEqual([state.models, state.efforts], [{}, {}]);
+  // Everything was set back to the default, so the session keeps nothing.
+  assert.deepEqual([state.models, state.efforts, state.sessionChoices[state.sessions.oc_private.id] || {}], [{}, {}, {}]);
 });
 
 test('configured model and effort are the defaults; a chat can override them and the card shows the effort in effect', { timeout: 20_000 }, async t => {
@@ -93,7 +94,8 @@ test('configured model and effort are the defaults; a chat can override them and
   assert.match(modelTag(replies[1]), / - high$/);
   assert.match(modelTag(replies[2]), / - low$/, 'the reply to /effort already shows the new level');
   assert(replies[4].text.includes('模型：opus（默认）') && replies[4].text.includes('推理深度：low（/effort 切换）'), replies[4].text);
-  assert.deepEqual([state.models, state.efforts], [{}, { oc_private: 'low' }]);
+  assert.deepEqual([state.models, state.efforts], [{}, {}]);
+  assert.deepEqual(state.sessionChoices[state.sessions.oc_private.id], { effort: 'low' }, 'kept for the session, not the chat');
 });
 
 test('after /model the card shows the chosen model until the next answer reports the one it ran on', { timeout: 20_000 }, async t => {
@@ -117,10 +119,10 @@ test('/model with a model that does not exist says so and keeps the current mode
   }));
   assert(replies[0].text.startsWith('模型「claude-opus-5.5」不存在，或当前账号不能使用，没有切换（Claude Code：There\'s an issue with the selected model'), replies[0].text);
   assert(replies[0].text.includes('当前模型：Claude Code 默认（默认）'), replies[0].text);
-  assert.match(replies[2].text, /^已将模型切换为 claude-haiku-5-5。从下一条消息开始生效，\/model default 可恢复默认。$/);
-  assert.match(replies[4].text, /^已将模型切换为 opus：/);
+  assert.match(replies[2].text, /^已将当前会话的模型切换为 claude-haiku-5-5。从下一条消息开始生效，\/model default 可恢复默认。$/);
+  assert.match(replies[4].text, /^已将当前会话的模型切换为 opus：/);
   assert.deepEqual(checks.map(check => check.model), ['claude-opus-5.5', 'claude-haiku-5-5'], 'aliases are not tried');
   const turns = calls.filter(call => !call.input.startsWith('/rename'));
   assert.deepEqual(turns.map(call => flag(call, '--model')), [null, 'claude-haiku-5-5']);
-  assert.deepEqual(state.models, { oc_private: 'opus' });
+  assert.deepEqual(state.sessionChoices[state.sessions.oc_private.id], { model: 'opus' });
 });

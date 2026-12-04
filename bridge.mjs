@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createHub } from './core/hub.mjs';
 import { loadAgent, loadChannel } from './core/registry.mjs';
 import { botConfigs } from './core/bots.mjs';
+import { createFileLinks } from './core/file-links.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const config = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8'));
@@ -40,7 +41,9 @@ function claimLock() {
   }
 }
 
-const context = { root, runtime, env, log };
+// Download links for files too large for the chat, shared by all bots (core/file-links.mjs).
+const fileLinks = config.fileLinks ? createFileLinks({ ...config.fileLinks, dir: path.join(runtime, 'links'), log }) : null;
+const context = { root, runtime, env, log, fileLinks };
 const agent = (await loadAgent(config)).createAgent(config, context);
 // One channel instance per bot; a bot's log lines carry its id.
 const bots = [];
@@ -51,11 +54,13 @@ for (const bot of botConfigs(config)) {
 const hub = createHub({ config, agent, bots, runtime, log });
 
 claimLock();
+fileLinks?.start();
 let stopping = false;
 function shutdown(signal) {
   if (stopping) return;
   stopping = true;
   hub.shutdown();
+  fileLinks?.stop();
   log('stopped', { signal });
   if (fs.existsSync(lockFile) && fs.readFileSync(lockFile, 'utf8') === String(process.pid)) fs.unlinkSync(lockFile);
   setTimeout(() => process.exit(0), 1000).unref();

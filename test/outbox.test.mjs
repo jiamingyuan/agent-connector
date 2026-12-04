@@ -31,7 +31,7 @@ test('files saved in the outbox are sent after the answer; unsuitable ones are r
   assert.equal(third.length, 1);
   // The prompt names the outbox; sent files are deleted, a failed turn leaves no empty outbox behind.
   const prompt = calls.find(call => call.input.startsWith('MAKE-FILES')).input;
-  assert(prompt.includes('[桥接回传文件]') && prompt.includes(path.join(root, 'outbox')) && prompt.includes('超过 30 MB 的改为上传后发链接，每个最多 1024 MB，最多 5 个'));
+  assert(prompt.includes('[桥接回传文件]') && prompt.includes(path.join(root, 'outbox')) && prompt.includes('超过 30 MB 的改为发下载链接，每个最多 1024 MB，最多 5 个'));
   const outboxes = fs.readdirSync(path.join(root, 'outbox'));
   const leftovers = outboxes.map(dir => fs.readdirSync(path.join(root, 'outbox', dir)).sort());
   assert.deepEqual(leftovers.sort((a, b) => a.length - b.length), [['f6.txt'], ['empty.txt', 'link']]);
@@ -41,7 +41,7 @@ test('without the Drive scopes a large file is reported once and kept on this ma
   const { replies, drive, state } = await runBridge(t, async () => ({ events: [{ ...privateEvent, content: 'MAKE-FILES 生成报告' }],
     driveDenied: true, expectReplies: 4 }));
   assert.deepEqual(replies.map(r => r.format), ['markdown', 'text', 'file', 'markdown']);
-  assert.match(replies[1].text, /^「big.bin」超过 30 MB，需要上传到飞书云空间再发链接，但机器人缺少权限（missing drive:file:upload）。文件留在本机：.*big\.bin$/);
+  assert.match(replies[1].text, /^「big.bin」超过 30 MB，需要上传到飞书云空间再发链接，但机器人缺少权限（missing drive:file:upload）。可以让我把它压缩到 30 MB 以内再发（例如压缩 PPT、Word 里的图片），或拆成几个文件。文件留在本机：.*big\.bin$/);
   assert.equal(fs.statSync(replies[1].text.split('文件留在本机：')[1]).size, 31 * 1024 * 1024);
   assert.deepEqual(drive, []);
   assert.deepEqual(state.outbox.filter(entry => entry.file), []);
@@ -51,7 +51,36 @@ test('a file over the tenant Drive size limit is reported once, not retried', { 
   const { replies, drive, state } = await runBridge(t, async () => ({ events: [{ ...privateEvent, content: 'MAKE-FILES 生成报告' }],
     driveDenied: 'size', expectReplies: 4 }));
   assert.deepEqual(replies.map(r => r.format), ['markdown', 'text', 'file', 'markdown']);
-  assert.match(replies[1].text, /^「big.bin」超过 30 MB，需要上传到飞书云空间再发链接，但飞书云空间拒绝了这个大小的文件（超出租户的单文件上传上限）。文件留在本机：/);
+  assert.match(replies[1].text, /^「big.bin」超过 30 MB，需要上传到飞书云空间再发链接，但飞书云空间拒绝了这个大小的文件（超出租户的单文件上传上限）。可以让我把它压缩到 30 MB 以内再发/);
   assert.deepEqual(drive, []);
   assert.deepEqual(state.outbox.filter(entry => entry.file), []);
+});
+
+test('with a tenant Drive limit of 30 MB or less, a larger file is refused up front and the agent is told to stay within 30 MB', { timeout: 30_000 }, async t => {
+  const { replies, calls, drive } = await runBridge(t, async () => ({ events: [{ ...privateEvent, content: 'MAKE-FILES 生成报告' }],
+    config: { driveMaxMB: 20 }, expectReplies: 3 }));
+  assert.deepEqual(replies.map(r => r.format), ['markdown', 'file', 'markdown']);
+  assert.match(replies[2].text, /「big.bin」（31(\.0)? MB）超过 30 MB，没有发送，留在本机工作区的 outbox 目录。可以让我把它压缩到 30 MB 以内再发/);
+  assert.deepEqual(drive, [], 'no Drive upload is tried');
+  const prompt = calls.find(call => call.input.startsWith('MAKE-FILES')).input;
+  assert(prompt.includes('每个最多 30 MB，超过的发不出去：PPT、Word 这类文件请先压缩里面的图片') && !prompt.includes('发下载链接'), prompt);
+});
+
+test('with fileLinks, a file over 30 MB that Drive cannot take goes out as a download link served by the bridge', { timeout: 30_000 }, async t => {
+  const { root, replies, calls, drive } = await runBridge(t, async () => ({ events: [{ ...privateEvent, content: 'MAKE-FILES 生成报告' }],
+    config: { driveMaxMB: 20, fileLinks: { baseUrl: 'https://files.test', listen: '127.0.0.1:0' } }, expectReplies: 4 }));
+  assert.deepEqual(replies.map(r => r.format), ['markdown', 'text', 'file', 'markdown']);
+  assert.match(replies[1].text, /^「big\.bin」（31\.0 MB）超过 30 MB，已生成下载链接，7 天内有效：https:\/\/files\.test\/[A-Za-z0-9_-]{32}\/big\.bin$/);
+  assert.deepEqual(drive, [], 'Drive is not tried when it is too small');
+  const links = fs.readdirSync(path.join(root, 'runtime/links'));
+  assert.equal(links.length, 1);
+  assert.equal(fs.statSync(path.join(root, 'runtime/links', links[0], 'file')).size, 31 * 1024 * 1024);
+  const prompt = calls.find(call => call.input.startsWith('MAKE-FILES')).input;
+  assert(prompt.includes('超过 30 MB 的改为发下载链接，每个最多 2048 MB'), prompt);
+});
+
+test('with fileLinks, a file Drive refuses for its size goes out as a download link instead', { timeout: 30_000 }, async t => {
+  const { replies } = await runBridge(t, async () => ({ events: [{ ...privateEvent, content: 'MAKE-FILES 生成报告' }],
+    driveDenied: 'size', config: { fileLinks: { baseUrl: 'https://files.test', listen: '127.0.0.1:0' } }, expectReplies: 4 }));
+  assert.match(replies[1].text, /已生成下载链接，7 天内有效：https:\/\/files\.test\/[A-Za-z0-9_-]{32}\/big\.bin$/);
 });
