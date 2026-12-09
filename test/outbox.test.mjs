@@ -84,3 +84,44 @@ test('with fileLinks, a file Drive refuses for its size goes out as a download l
     driveDenied: 'size', config: { fileLinks: { baseUrl: 'https://files.test', listen: '127.0.0.1:0' } }, expectReplies: 4 }));
   assert.match(replies[1].text, /已生成下载链接，7 天内有效：https:\/\/files\.test\/[A-Za-z0-9_-]{32}\/big\.bin$/);
 });
+
+// An entry leaves the saved state just after its reply is recorded, so wait for the state to catch up.
+async function settledOutbox(root, left = 0) {
+  let outbox;
+  for (const until = Date.now() + 3000; Date.now() < until; await new Promise(resolve => setTimeout(resolve, 50))) {
+    outbox = JSON.parse(fs.readFileSync(path.join(root, 'runtime/state.json'), 'utf8')).outbox;
+    if (outbox.length <= left) break;
+  }
+  return outbox;
+}
+
+test('an .mp4 goes up as a plain file and out by its key (lark-cli uploads it as a video, which Feishu refuses in a file message)', { timeout: 30_000 }, async t => {
+  const { root, replies, uploads } = await runBridge(t, async () => ({ events: [{ ...privateEvent, content: 'MAKE-VIDEO 做个视频' }], expectReplies: 2 }));
+  assert.deepEqual(replies.map(r => r.format), ['markdown', 'file']);
+  assert.deepEqual(uploads, [{ fileType: 'stream', fileName: 'clip.mp4', content: 'fake video' }]);
+  assert.deepEqual([replies[1].text, replies[1].byKey], ['file_v3_fake_clip.mp4', true]);
+  assert.deepEqual(await settledOutbox(root), []);
+});
+
+test('a reply stuck for one message does not turn later answers into failures', { timeout: 30_000 }, async t => {
+  const events = [{ ...privateEvent, content: 'MAKE-FLAKY 发个文件' }, { ...privateEvent, content: '第二个问题' }];
+  const { root, replies } = await runBridge(t, async () => ({ events, expectReplies: 3 }));
+  // The first message's file cannot go out, so its turn says sending failed, with the platform's reason
+  // kept for the log; the second message gets only its answer.
+  const first = replies.filter(r => r.id === 'om_step_0'), second = replies.filter(r => r.id === 'om_step_1');
+  assert.equal(first.length, 2);
+  assert.match(first[1].text, /消息发送失败/);
+  assert.equal(second.length, 1);
+  assert.match(second[0].text, /^answer in /);
+  assert.doesNotMatch(second[0].text, /发送失败/);
+  assert.deepEqual((await settledOutbox(root, 1)).map(entry => entry.name), ['FLAKY.bin']);
+});
+
+test('a file Feishu refuses in a file message is reported once and kept here, not retried', { timeout: 30_000 }, async t => {
+  const { root, replies } = await runBridge(t, async () => ({ events: [{ ...privateEvent, content: 'MAKE-REFUSED 发个文件' }], expectReplies: 2 }));
+  assert.deepEqual(replies.map(r => r.format), ['markdown', 'text']);
+  assert.match(replies[1].text, /^「REFUSED.pdf」发不出去（飞书拒收：The type of file upload does not match the type of message being sent.）。文件留在本机：/);
+  assert.equal(fs.readFileSync(replies[1].text.split('文件留在本机：')[1], 'utf8'), 'refused by Feishu');
+  assert.deepEqual(await settledOutbox(root), []);
+});
+

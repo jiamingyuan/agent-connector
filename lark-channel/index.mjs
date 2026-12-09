@@ -8,6 +8,7 @@ import { start as startProgram, stop as stopProgram } from '../core/process.mjs'
 import { eventDecision, messageText, replyArgs, fileReplyArgs, cardReplyArgs } from './protocol.mjs';
 import { buildCard, fallbackText } from './card.mjs';
 import { withStaging } from './download.mjs';
+import { prepareQuote } from './quote.mjs';
 import { prepareImages } from './images.mjs';
 import { prepareFiles, maxFileBytes } from './files.mjs';
 import { uploadToDrive, grantAccess } from './drive.mjs';
@@ -15,7 +16,22 @@ import { uploadToDrive, grantAccess } from './drive.mjs';
 export const requiredBins = config => [config.larkBin];
 
 // Lark errors that can never succeed on retry (230011: the original message was withdrawn).
-const PERMANENT_REPLY_ERRORS = new Set([230011]);
+// 230011: the message was recalled; 230055: the uploaded file's type does not fit the message type.
+const PERMANENT_REPLY_ERRORS = new Set([230011, 230055]);
+// lark-cli uploads .mp4 and .opus given to --file as a video and a voice file (file types mp4 and
+// opus), which Feishu then refuses in a file message (230055, seen 2026-12-07 with lark-cli 1.0.99).
+// Those are uploaded as plain files first and sent by their key.
+const MEDIA_UPLOADS = /\.(mp4|opus)$/i;
+// lark-cli answers with one JSON document, on stdout when it succeeds and on stderr when it fails,
+// where progress lines such as "uploading file: …" may come before it.
+function larkResult(stdout, stderr) {
+  for (const text of [stdout, stderr]) {
+    const at = text.search(/^\{/m);
+    if (at < 0) continue;
+    try { return JSON.parse(text.slice(at)); } catch { /* not this one */ }
+  }
+  return undefined;
+}
 // Feishu's chat upload limit is 30 MB; larger files (up to 1 GiB) go through Drive and are sent as a link.
 const CHAT_FILE_BYTES = 30 * 1024 * 1024;
 const DRIVE_FILE_BYTES = 1024 * 1024 * 1024;
@@ -37,10 +53,14 @@ export const formatNote = '[飞书回复格式]\n除非用户本轮另有格式�
 // The hub's channel-neutral view of one Lark message; raw keeps the event for Lark-only work.
 // `thread`: for a message in a thread (topic), the ID of the message the thread hangs on. A quoted
 // reply outside a thread also has a root_id but no thread_id, so it is not a thread message.
+// `quote`: for a reply that quotes an earlier message outside a thread, that message's ID.
+const MESSAGE_ID = /^om_[A-Za-z0-9_-]+$/;
 export function normalize(event, config) {
+  const quoted = !event.thread_id && [event.parent_id, event.root_id].find(id => MESSAGE_ID.test(id || ''));
   return { id: event.message_id, chatId: event.chat_id, chatType: event.chat_type === 'p2p' ? 'private' : 'group',
     userId: event.sender_id, kind: KINDS[event.message_type] || 'other', text: messageText(event, config),
-    ...(event.thread_id && /^om_[A-Za-z0-9_-]+$/.test(event.root_id || '') ? { thread: event.root_id } : {}), raw: event };
+    ...(event.thread_id && MESSAGE_ID.test(event.root_id || '') ? { thread: event.root_id } : {}),
+    ...(quoted ? { quote: quoted } : {}), raw: event };
 }
 
 // The reaction that says a message is being handled: a loudspeaker for a message passed on to
@@ -65,8 +85,7 @@ export function createChannel(config, { root, env, log, fileLinks }) {
       child.on('error', error => { clearTimeout(timer); reject(error); });
       child.on('close', code => {
         clearTimeout(timer);
-        let result;
-        try { result = JSON.parse(stdout || stderr); } catch { /* report generic failure below */ }
+        const result = larkResult(stdout, stderr);
         if (code === 0 && result?.ok === true) return resolve(result.data);
         const error = new Error(`Lark call failed (${result?.error?.subtype || code})`);
         error.detail = result?.error;
@@ -114,9 +133,30 @@ export function createChannel(config, { root, env, log, fileLinks }) {
       return runLark(replyArgs({ ...entry, format: 'text', text: `「${entry.name}」超过 30 MB，已上传到飞书云空间：${entry.link}` }));
     }
     const name = path.basename(entry.file);
+    try {
+      return await uploadAndSend(entry, name);
+    } catch (error) {
+      // A file Feishu will not take in a file message: say so once and keep it here (no retries).
+      if (error.detail?.code !== 230055) throw error;
+      await runLark(replyArgs({ ...entry, format: 'text', text: `「${entry.name || name}」发不出去（飞书拒收：${error.detail.message || error.detail.code}）。文件留在本机：${entry.file}` }));
+      throw Object.assign(error, { permanent: true });
+    }
+  }
+  function uploadAndSend(entry, name) {
     return withStaging('lark-upload-', async staging => {
-      fs.copyFileSync(entry.file, path.join(staging, name));
-      return runLark(fileReplyArgs(entry, name), 120_000, staging);
+      if (!MEDIA_UPLOADS.test(name)) {
+        fs.copyFileSync(entry.file, path.join(staging, name));
+        return runLark(fileReplyArgs(entry, name), 120_000, staging);
+      }
+      // The key is kept on the entry, so a retry sends it without uploading the file again.
+      if (!entry.fileKey) {
+        fs.copyFileSync(entry.file, path.join(staging, name));
+        const uploaded = await runLark(['im', 'files', 'create', '--as', 'bot',
+          '--data', JSON.stringify({ file_type: 'stream', file_name: name }), '--file', `file=${name}`], 120_000, staging);
+        if (!uploaded?.file_key) throw new Error('the file upload returned no file key');
+        entry.fileKey = uploaded.file_key;
+      }
+      return runLark(fileReplyArgs(entry, entry.fileKey), 40_000, staging);
     });
   }
 
@@ -189,6 +229,7 @@ export function createChannel(config, { root, env, log, fileLinks }) {
       '--jq', '{ok, error, data: {deleted: .data.items[0].deleted}}'], 10_000).then(data => data?.deleted === true),
     attachments: message => prepareImages(message.raw, config, runLark),
     files: message => prepareFiles(message.raw, config, runLark),
+    quote: (message, options) => prepareQuote(message.quote, config, runLark, options),
     incomingFileBytes: maxFileBytes(config),
     // Connection test (/test): what only this channel knows how to check.
     selfTest: {

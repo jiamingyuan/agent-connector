@@ -182,6 +182,7 @@ export function createChannel(config, context) {
     send(entry), isPermanentSendError(error),
     isRecalled(message),            // 可选：平台没有撤回事件时提供，见“撤回的消息”
     acknowledge(message), attachments(message), files(message),
+    quote(message, { images, files }), // 可选：消息带 quote 时取回被引用的那条，见下文
     fileReplies: { maxBytes, linkMaxBytes },  // 可选：能把文件作为回复发回时提供；linkMaxBytes 可选，渠道能把超过 maxBytes 的文件改为链接发出时提供，send 自行处理（例如用 createChannel 收到的 context.fileLinks，见 core/file-links.mjs）
   };
 }
@@ -214,6 +215,7 @@ export function createChannel(config, context) {
 | `kind` | `'text'` 纯文字、`'rich'` 富文本（可能含图）、`'image'` 纯图片、`'file'` 文件（含文件夹，由渠道决定是否拒绝）、`'other'` 其他（中枢回复“目前支持文字对话”）。 |
 | `text` | 用户文字，已去掉开头的 @机器人。中枢只把已知指令（`/new`、`/status` 等）当作指令，其余文字都交给 Agent。 |
 | `thread` | 可选，仅 `threads` 为 true 的渠道：消息发在话题里时，话题所挂的那条消息的 `id`。中枢用它把 `/to` 开的话题里的消息交给对应的会话；其他话题里的消息照常属于所在聊天。 |
+| `quote` | 可选：这条消息是引用回复（不在话题里）时，被引用的那条消息的 `id`。中枢据此调用渠道的 `quote(message)`，把被引用的内容随这条消息交给 Agent。 |
 | `raw` | 平台原始事件，留给渠道自己后续使用（如下载图片），中枢不读取。 |
 
 ### 撤回的消息
@@ -246,6 +248,7 @@ export function createChannel(config, context) {
 - `acknowledge(message, { strict, purpose })`：`purpose` 可选，为 `'to'` 时这条消息是交给另一个会话的 `/to`，渠道可以用不同的表示（飞书用喇叭表情，其余用敬礼表情）；表示“已开始处理”，例如加表情或已读回执；返回 Promise 且**不得拒绝**（失败自己记日志），只有 `strict` 为 true 时（接入测试）才把失败抛出来。没有对应能力就返回 `Promise.resolve()`。
 - `attachments(message)`：仅当 Agent 支持图片且 `kind` 为 `'image'` 或 `'rich'` 时调用，返回 `[{ path, mediaType, data }]`（没有图返回 `[]`）。文件建议存在 `config.workspace` 下的私有目录（平台工具不允许写入该目录时，先下载到 `os.tmpdir()` 下用 `mkdtemp` 建的私有目录，检查后再复制，参考 `lark-channel/images.mjs`）；遇到不支持的格式或超限时抛出带用户可读 `message` 的错误，中枢会原样回复。
 - `files(message)`：仅当 Agent 的 `capabilities.files` 为 true 且 `kind` 为 `'file'` 时调用，返回 `[{ path, name, size }]`：本地路径、处理过的安全文件名（单个路径分量）、字节数。下载方式与 `attachments` 相同（参考 `lark-channel/files.mjs`），超限、文件夹等情况抛出带用户可读 `message` 的错误。中枢收到后先回复“已收到文件”，把文件留到这个聊天的下一条普通消息再交给 Agent（文件和文字在飞书里是分开的两条消息）；那一轮成功后才清除，失败或被 `/stop` 时保留。
+- `quote(message, { images, files })`：可选，消息带 `quote` 时在运行 Agent 前调用，返回 `{ from, kind, text, images, files, notes }`：`from` 发送者（如“机器人「Cora」”“「小王」”），`text` 被引用消息的可读文字（文件写成“[文件：名称]”，机器人卡片只留正文），`images`、`files` 与 `attachments`、`files` 返回的格式相同（只在对应参数为 true 时下载，即 Agent 支持图片、文件时），`notes` 是取不到的说明。中枢把这些写进本轮输入的“[桥接引用消息]”一节，图片、文件随本轮交给 Agent；渠道出错时中枢只说明“引用的消息没能取到”，照常运行。
 
 ## 接入测试：selfTest
 

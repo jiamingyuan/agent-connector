@@ -64,10 +64,24 @@ if(args.includes('consume')){
  process.stdin.resume();process.stdin.on('end',()=>process.exit(0));
 }else{
  if(args.includes('reactions')&&args.includes('create')){fs.appendFileSync(path.join(root,'reactions.jsonl'),JSON.stringify({id:JSON.parse(args[args.indexOf('--params')+1]).message_id,emoji:JSON.parse(args[args.indexOf('--data')+1]).reaction_type.emoji_type})+'\\n');}
+ if(args.includes('im')&&args.includes('files')&&args.includes('create')){
+  // Uploads a file for a later message; like lark-cli, the path is cwd-relative and outside /root.
+  const spec=args[args.indexOf('--file')+1],name=spec.slice(spec.indexOf('=')+1),data=JSON.parse(args[args.indexOf('--data')+1]);
+  if(path.isAbsolute(name)||process.cwd().startsWith('/root'))return console.log(JSON.stringify({ok:false,error:{type:'validation',subtype:'invalid_argument'}}));
+  fs.appendFileSync(path.join(root,'uploads.jsonl'),JSON.stringify({fileType:data.file_type,fileName:data.file_name,content:fs.readFileSync(name,'utf8').slice(0,40)})+'\\n');
+  return console.log(JSON.stringify({ok:true,data:{file_key:'file_v3_fake_'+data.file_name}}));
+ }
  if(args.includes('+messages-reply')&&args.includes('--file')){
-  // Like lark-cli: the file must be cwd-relative and outside /root.
+  // Like lark-cli: the file must be cwd-relative and outside /root, or an uploaded file's key.
   const name=args[args.indexOf('--file')+1];
+  if(name.startsWith('file_')){fs.appendFileSync(path.join(root,'replies.jsonl'),JSON.stringify({id:args[args.indexOf('--message-id')+1],profile,format:'file',text:name,byKey:true})+'\\n');return console.log(JSON.stringify({ok:true,data:{}}));}
   if(path.isAbsolute(name)||name.includes('..')||process.cwd().startsWith('/root'))return console.log(JSON.stringify({ok:false,error:{type:'validation',subtype:'invalid_argument'}}));
+  // Like lark-cli 1.0.99: a progress line on stderr, then the error. It uploads .mp4 as a video,
+  // which Feishu refuses in a file message; FLAKY files stand for a failure that does not go away.
+  const fail=error=>{fs.writeSync(2,'uploading file: '+name+'\\n'+JSON.stringify({ok:false,identity:'bot',error},null,2)+'\\n');process.exit(1);};
+  if(/\\.(mp4|opus)$/i.test(name))fail({type:'api',subtype:'unknown',code:230055,message:'The type of file upload does not match the type of message being sent.'});
+  if(name.startsWith('FLAKY'))fail({type:'network',subtype:'unknown',code:99991400,message:'connection reset'});
+  if(name.startsWith('REFUSED'))fail({type:'api',subtype:'unknown',code:230055,message:'The type of file upload does not match the type of message being sent.'});
   fs.appendFileSync(path.join(root,'replies.jsonl'),JSON.stringify({id:args[args.indexOf('--message-id')+1],profile,...(args.includes('--reply-in-thread')?{thread:true}:{}),format:'file',text:name,cwd:process.cwd(),content:fs.readFileSync(name,'utf8').slice(0,40)})+'\\n');
   return console.log(JSON.stringify({ok:true,data:{}}));
  }
@@ -92,6 +106,11 @@ if(args.includes('consume')){
  if(args.includes('permission.members')){
   fs.appendFileSync(path.join(root,'drive.jsonl'),JSON.stringify({op:'grant',params:JSON.parse(args[args.indexOf('--params')+1]),data:JSON.parse(args[args.indexOf('--data')+1]),yes:args.includes('--yes')})+'\\n');
   return console.log(JSON.stringify({ok:true,data:{}}));
+ }
+ if(args.includes('+messages-mget')){
+  // Messages a test put in quoted.json, rendered the way lark-cli renders them.
+  const ids=args[args.indexOf('--message-ids')+1].split(',');let known={};try{known=JSON.parse(fs.readFileSync(path.join(root,'quoted.json'),'utf8'));}catch{}
+  return console.log(JSON.stringify({ok:true,data:{messages:ids.filter(id=>known[id]).map(id=>({message_id:id,...known[id]}))}}));
  }
  if(args.includes('+messages-resources-download')){
   // Like lark-cli 1.0.98: relative --output under the working directory, absolute saved_path, refuses /root.
@@ -138,6 +157,9 @@ process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{
   fs.symlinkSync('/etc/hostname',path.join(outbox,'link'));
  }
  if(outbox&&text.startsWith('MAKE-SIX'))for(let i=1;i<=6;i++)fs.writeFileSync(path.join(outbox,'f'+i+'.txt'),'file '+i);
+ if(outbox&&text.startsWith('MAKE-VIDEO'))fs.writeFileSync(path.join(outbox,'clip.mp4'),'fake video');
+ if(outbox&&text.startsWith('MAKE-FLAKY'))fs.writeFileSync(path.join(outbox,'FLAKY.bin'),'never goes out');
+ if(outbox&&text.startsWith('MAKE-REFUSED'))fs.writeFileSync(path.join(outbox,'REFUSED.pdf'),'refused by Feishu');
  if(text.startsWith('LIMIT-ME')){
   console.log(JSON.stringify({type:'system',subtype:'init',session_id:session}));
   console.log(JSON.stringify({type:'assistant',error:'rate_limit',session_id:session,message:{role:'assistant',content:[{type:'text',text:"You've hit your 5-hour limit · resets 5am (UTC)"}]}}));
@@ -181,5 +203,5 @@ process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{
     const match = /^(\*\*[^\n]*\*\*(?: -- [^\n]*)?|【[^\n]*】(?: -- [^\n]*)?)\n([\s\S]*)$/.exec(reply.text);
     return match ? { ...reply, head: match[1], text: match[2], raw: reply.text } : { ...reply, head: null, raw: reply.text };
   });
-  return { root, replies, calls: await readLines('calls.jsonl'), drive: await readLines('drive.jsonl'), reactions: await readLines('reactions.jsonl'), checks: await readLines('checks.jsonl'), state: JSON.parse(await fs.readFile(path.join(root, 'runtime/state.json'), 'utf8')) };
+  return { root, replies, calls: await readLines('calls.jsonl'), drive: await readLines('drive.jsonl'), uploads: await readLines('uploads.jsonl'), reactions: await readLines('reactions.jsonl'), checks: await readLines('checks.jsonl'), state: JSON.parse(await fs.readFile(path.join(root, 'runtime/state.json'), 'utf8')) };
 }
