@@ -59,7 +59,8 @@ async function setup(t, { holdMs = 300, turnMs = 0 } = {}) {
 }
 
 test('a /to thread lets go of its session after the idle time, and takes it back when the thread carries on', async t => {
-  const { say, turns, alpha } = await setup(t, { holdMs: 300 });
+  // An idle time with room to spare: a slow CI machine took over 300 ms for the steps before /status.
+  const { say, turns, alpha } = await setup(t, { holdMs: 2000 });
   const opened = await say('two', '/to alpha 你好');
   assert.match(opened.text, /answer in aaaaaaaa/);
 
@@ -72,7 +73,7 @@ test('a /to thread lets go of its session after the idle time, and takes it back
   assert(status.text.includes('话题：占用着这个会话'), status.text);
 
   // After the idle time it is free: bot one opens its own thread on it.
-  await wait(400);
+  await wait(2200);
   const released = await say('two', '/status', opened.id);
   assert(released.text.includes('话题：已释放'), released.text);
   const oneThread = await say('one', '/to alpha 问一句');
@@ -82,7 +83,7 @@ test('a /to thread lets go of its session after the idle time, and takes it back
   const blocked = await say('two', '接着聊', opened.id);
   assert(blocked.text.includes('正在机器人 one 的一个 /to 话题里使用，这个话题暂时接不上'), blocked.text);
   // ... and can once that one is idle too, carrying on in the same session.
-  await wait(400);
+  await wait(2200);
   const back = await say('two', '接着聊', opened.id);
   assert.match(back.text, /answer in aaaaaaaa/);
   assert.deepEqual(turns.map(turn => [turn.id, turn.text]), [[alpha.id, '你好'], [alpha.id, '问一句'], [alpha.id, '接着聊']]);
@@ -92,9 +93,9 @@ test('a /to thread lets go of its session after the idle time, and takes it back
 });
 
 test('a /to thread keeps its session while its turn runs longer than the idle time', async t => {
-  const { say, replyTo } = await setup(t, { holdMs: 100, turnMs: 500 });
+  const { say, replyTo } = await setup(t, { holdMs: 200, turnMs: 3000 });
   const id = await say('two', '/to alpha 慢慢来', undefined, false);
-  await wait(250); // past the idle time, turn still running
+  await wait(800); // well past the idle time, turn still running
   const refused = await say('one', '/to alpha 插一句');
   assert(refused.text.includes('正在机器人 two 的一个 /to 话题里使用'), refused.text);
   assert.match(await replyTo('two', id), /answer in aaaaaaaa/);
