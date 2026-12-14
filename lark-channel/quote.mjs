@@ -36,7 +36,10 @@ export async function prepareQuote(messageId, config, runLark, { images: wantIma
   const from = sender.sender_type === 'app' ? `机器人${name ? `「${name}」` : ''}` : name ? `「${name}」` : '用户';
   const event = { message_id: quoted.message_id, message_type: quoted.msg_type, content: quoted.content };
   const notes = [];
-  const images = wantImages ? await prepareImages(event, config, runLark).catch(error => { notes.push(`引用里的图片没能取到：${error.message}`); return []; }) : [];
-  const files = wantFiles ? await prepareFiles(event, config, runLark).catch(error => { notes.push(`引用里的文件没能取到：${error.message}`); return []; }) : [];
+  const pictures = wantImages ? await prepareImages(event, config, runLark).catch(error => { notes.push(`引用里的图片没能取到：${error.message}`); return []; }) : [];
+  // Images past what goes with a message itself come as files, like those of an incoming message.
+  const images = pictures.filter(image => image.data);
+  const files = [...pictures.filter(image => !image.data).map(image => ({ path: image.path, name: image.name, size: image.size })),
+    ...(wantFiles ? await prepareFiles(event, config, runLark).catch(error => { notes.push(`引用里的文件没能取到：${error.message}`); return []; }) : [])];
   return { from, kind: quoted.msg_type, text: quotedText(quoted.content), images, files, notes };
 }

@@ -123,3 +123,14 @@ test('a file attached to a text message (one rich-text post) goes to the agent w
   const downloads = fs.readFileSync(path.join(root, 'downloads.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(downloads.map(d => [d.key, d.type]), [['file_v3_inline', 'file']]);
 });
+
+test('images past what goes with the message reach the agent as files, listed in its input', { timeout: 30_000 }, async t => {
+  const content = Array.from({ length: 6 }, (_, i) => `![Image](img_v3_many${i})`).join('\n') + '\n看看这几张';
+  const { calls } = await runBridge(t, async () => ({ events: [{ ...privateEvent, message_type: 'post', content }] }));
+  const [turn] = calls.filter(call => !call.summary);
+  assert.equal(turn.images, 4);
+  const note = /\[桥接附件信息\]\n这条消息里另有 2 张图片没有直接附上（直接附上的图片有张数和大小上限），已保存在本机，需要时用读取图片的工具打开：\n- image-5\.png（[^）]+）：(\S+)\n- image-6\.png（[^）]+）：(\S+)\n/.exec(turn.input);
+  assert(note, turn.input);
+  assert(fs.existsSync(note[1]) && fs.existsSync(note[2]));
+});
+

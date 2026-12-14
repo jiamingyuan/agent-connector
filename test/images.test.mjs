@@ -75,20 +75,34 @@ test('resolve omitted event image keys from the same message; missing keys are e
   assert(fetched);
   await assert.rejects(prepareImages({ message_id: 'om_image', message_type: 'image', content: '' }, config, async () => ({ messages: [] }), root), /没有取到/);
 });
-test('reject too many, oversized, inaccessible and misplaced images instead of silently dropping them', async t => {
+test('past the limits images are kept as files; too many, inaccessible and misplaced ones are refused', async t => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lark-images-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const config = { backend: 'claude', workspace: path.join(root, 'workspace') };
   const event = { message_id: 'om_limit', message_type: 'image', content: '![Image](img_one)' };
-  await assert.rejects(prepareImages({ ...event, content: Array.from({ length: 5 }, (_, i) => `![Image](img_${i})`).join('\n') }, config, async () => assert.fail(), root), /4 张/);
+  const markers = count => Array.from({ length: count }, (_, i) => `![Image](img_${i})`).join('\n');
+  await assert.rejects(prepareImages({ ...event, content: markers(imageLimits.max + 1) }, config, async () => assert.fail(), root), /最多 50 张/);
+  // Saved images of a given size: the first four within 6 MiB go with the message, the rest are files.
+  const saving = size => async (args, timeout, cwd) => {
+    const saved_path = args[args.indexOf('--output') + 1] + '.jpg';
+    fs.writeFileSync(path.resolve(cwd, saved_path), Buffer.concat([jpeg, Buffer.alloc(size - jpeg.length)]));
+    return { saved_path };
+  };
+  const six = await prepareImages({ ...event, content: markers(6) }, config, saving(1024), root);
+  assert.deepEqual(six.map(image => Boolean(image.data)), [true, true, true, true, false, false]);
+  assert.deepEqual([six[4].name, six[4].size, six[4].mediaType, fs.existsSync(six[4].path)], ['image-5.jpg', 1024, 'image/jpeg', true]);
+  const large = await prepareImages({ ...event, content: markers(2) }, config, saving(4 * 1024 * 1024), root);
+  assert.deepEqual(large.map(image => Boolean(image.data)), [true, false], 'the second would pass 6 MiB together');
+  const [oversized] = await prepareImages(event, config, saving(imageLimits.bytes + 1), root);
+  assert.deepEqual([oversized.data, oversized.size], [undefined, imageLimits.bytes + 1]);
   await assert.rejects(prepareImages(event, config, async () => { throw new Error('missing_scope'); }, root), /下载失败/);
   fs.writeFileSync(path.join(root, 'outside.jpg'), jpeg);
   await assert.rejects(prepareImages(event, config, async () => ({ saved_path: path.join(root, 'outside.jpg') }), root), /下载结果异常/);
   await assert.rejects(prepareImages(event, config, async (args, timeout, cwd) => {
     const saved_path = args[args.indexOf('--output') + 1] + '.jpg';
-    fs.writeFileSync(path.resolve(cwd, saved_path), Buffer.alloc(imageLimits.bytes + 1));
+    fs.writeFileSync(path.resolve(cwd, saved_path), Buffer.alloc(0));
     return { saved_path };
-  }, root), /图片过大/);
+  }, root), /下载为空/);
 });
 test('macOS-style symlinked paths are accepted, but a downloaded symlink to another file is not', async t => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lark-images-')));

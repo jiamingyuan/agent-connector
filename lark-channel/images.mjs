@@ -2,7 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { messageDirectory, withStaging, download } from './download.mjs';
 
-export const imageLimits = { count: 4, bytes: 5 * 1024 * 1024, totalBytes: 6 * 1024 * 1024 };
+// What goes with a message to the model itself: up to 4 images, each up to 5 MiB and 6 MiB together
+// (they stay in the session's history and are sent again with later turns). Further or larger images
+// are kept as files for the agent to open when it needs them; a message may carry up to 50.
+export const imageLimits = { count: 4, bytes: 5 * 1024 * 1024, totalBytes: 6 * 1024 * 1024, max: 50 };
+const readHead = file => {
+  const fd = fs.openSync(file, 'r');
+  try { const head = Buffer.alloc(16); return head.subarray(0, fs.readSync(fd, head, 0, 16, 0)); } finally { fs.closeSync(fd); }
+};
 
 // Accept actual image markers, not arbitrary resource keys mentioned in prose.
 export function imageKeys(content) {
@@ -47,25 +54,28 @@ export async function prepareImages(event, config, runLark) {
     if (!keys.length) throw new Error('没有取到这条消息的图片资源，请重新发送原图。');
   }
   if (!keys.length) return [];
-  if (keys.length > imageLimits.count) throw new Error('一条消息最多支持 4 张图片，请分批发送。');
+  if (keys.length > imageLimits.max) throw new Error(`一条消息最多 ${imageLimits.max} 张图片，请分批发送。`);
   const directory = messageDirectory(config, event.message_id, 'images');
   return withStaging('lark-images-', async staging => {
     const images = [];
-    let total = 0;
+    let total = 0, attached = 0;
     for (const [index, key] of keys.entries()) {
       const real = await download(runLark, staging, { messageId: event.message_id, key, type: 'image', output: `image-${index + 1}`,
         timeoutMs: 60_000, failure: '飞书图片下载失败，请重发原图；若仍失败，请检查机器人的消息资源读取权限和网络。' });
       const size = fs.statSync(real).size;
-      total += size;
-      if (!size || size > imageLimits.bytes || total > imageLimits.totalBytes) {
-        throw new Error('图片过大：每张最多 5 MiB，一条消息合计最多 6 MiB，请压缩或分批发送。');
-      }
-      const bytes = fs.readFileSync(real);
-      const mediaType = imageMediaType(bytes);
-      const file = path.join(directory, `image-${index + 1}.${mediaType.split('/')[1].replace('jpeg', 'jpg')}`);
-      fs.writeFileSync(file, bytes, { mode: 0o600 });
+      if (!size) throw new Error('飞书图片下载为空，请重发原图。');
+      const mediaType = imageMediaType(readHead(real));
+      const name = `image-${index + 1}.${mediaType.split('/')[1].replace('jpeg', 'jpg')}`;
+      const file = path.join(directory, name);
+      fs.copyFileSync(real, file);
       fs.chmodSync(file, 0o600);
-      images.push({ path: file, mediaType, data: bytes.toString('base64') });
+      // Within the limits the image goes with the message (with its data); past them it is kept as a
+      // file (no data), which the hub hands to the agent as a file.
+      if (attached < imageLimits.count && size <= imageLimits.bytes && total + size <= imageLimits.totalBytes) {
+        attached += 1;
+        total += size;
+        images.push({ path: file, mediaType, data: fs.readFileSync(file).toString('base64') });
+      } else images.push({ path: file, mediaType, name, size });
     }
     return images;
   });
