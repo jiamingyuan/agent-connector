@@ -16,6 +16,9 @@ test('card: blue header with mode, full model name with effort, and context tags
   const [limits, , body, , footer] = card.body.elements;
   assert.equal(limits.content, "5 小时额度 <font color='red'>剩 8%</font><font color='grey'> · 11-09 11:50 UTC</font>\n本周额度 <font color='green'>剩 70%</font><font color='grey'> · 11-11 21:00 UTC</font>");
   assert.equal(body.content, '正文');
+  // A window past its reset time is drawn as reset, without the old share.
+  const reset = buildCard('x', { quota: { fiveHour: { resetsAt: 1794225000, reset: true }, sevenDay: { used: 0.37, resetsAt: 1794430800 } } });
+  assert.equal(reset.body.elements[0].content, "5 小时额度 <font color='grey'>已于 11-09 11:50 UTC 重置，下一次回答后更新</font>\n本周额度 <font color='green'>剩 63%</font><font color='grey'> · 11-11 21:00 UTC</font>");
   assert.equal(footer.content, "<font color='grey'>本轮 9 秒 - 输出 640 - 新增输入 3.1k - 缓存读取 178k</font>");
   // Without stats only the title is drawn.
   const bare = buildCard('hi', { title: '新会话' });
@@ -34,7 +37,8 @@ test('replies go out as cards carrying the turn\'s stats; a rejected card falls 
   assert.equal(answer.format, 'card');
   assert.deepEqual(answer.card.header.text_tag_list.map(t => [t.text.content, t.color]),
     [['auto mode', 'blue'], ['claude opus 5.5', 'neutral'], ['context 56.6k', 'orange']]);
-  assert.match(answer.text, /5 小时额度 <font color='green'>剩 70%<\/font><font color='grey'> · 11-09 11:50 UTC<\/font>/);
+  // The fake reports reset times in 2100, so these limits are still current.
+  assert.match(answer.text, /5 小时额度 <font color='green'>剩 70%<\/font><font color='grey'> · 01-01 11:50 UTC<\/font>/);
   assert.match(answer.text, /本周额度 <font color='red'>剩 15%<\/font>/);
   assert.match(answer.text, /本轮 \d+ 秒 - 输出 1.2k - 新增输入 14.8k - 缓存读取 60.1k/);
   // The fake rejects cards titled REJECT-CARD; the reply still arrives as a post with the old header.
@@ -45,3 +49,12 @@ test('replies go out as cards carrying the turn\'s stats; a rejected card falls 
   assert.deepEqual(state.sessions.oc_private.stats, { model: 'claude-opus-5-5', context: 56577 });
   assert.equal(state.quota.sevenDay.used, 0.85);
 });
+
+test('limits whose reset time has passed are shown as reset until an answer brings new ones', { timeout: 20_000 }, async t => {
+  const now = Math.round(Date.now() / 1000);
+  const quota = { fiveHour: { used: 1, resetsAt: now - 3600 }, sevenDay: { used: 0.37, resetsAt: now + 86_400 }, at: Date.now() - 7_200_000 };
+  const { replies } = await runBridge(t, async () => ({ events: [{ ...privateEvent, content: '/status' }],
+    config: { replyFormat: 'card' }, state: { sessions: {}, seen: [], outbox: [], quota } }));
+  assert.match(replies[0].text, /^5 小时额度 <font color='grey'>已于 \d\d-\d\d \d\d:\d\d UTC 重置，下一次回答后更新<\/font>\n本周额度 <font color='green'>剩 63%<\/font>/);
+});
+

@@ -104,6 +104,9 @@ const textOf = message => (Array.isArray(message?.content) ? message.content : [
 // `error` set and the reason as its text; turn that into a user-facing reason.
 function errorReason(kind, text) {
   const reason = String(text || kind || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  // A model that runs on usage credits (bought separately) fails like a used-up limit, though the
+  // plan's own limits may have plenty left (seen 2026-12-15: "Fable 5.2 requires usage credits").
+  if (/usage credits/i.test(reason)) return `这个模型要用另外开通的用量额度（usage credits），订阅自带的 5 小时、本周额度不能用在它上面（${reason}）。发 /model opus 或 /model sonnet 换个模型再发；要继续用这个模型，需要先在 claude.ai 的用量设置里开通用量额度`;
   if (kind === 'rate_limit') return `Claude 订阅额度已用完（${reason}）。额度恢复后重发即可，发 /usage 可查看重置时间`;
   return reason;
 }

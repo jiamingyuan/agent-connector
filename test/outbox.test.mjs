@@ -125,3 +125,28 @@ test('a file Feishu refuses in a file message is reported once and kept here, no
   assert.deepEqual(await settledOutbox(root), []);
 });
 
+test('outbox images show in the answer card: a referenced one in the text, the others after it; other files go as files', { timeout: 30_000 }, async t => {
+  const { root, replies, uploads, calls } = await runBridge(t, async () => ({ events: [{ ...privateEvent, content: 'MAKE-PICS 画几张图' }],
+    config: { replyFormat: 'card' }, expectReplies: 2 }));
+  const [answer, file] = replies;
+  assert.equal(answer.format, 'card');
+  assert.match(answer.text, /看图：!\[图一\]\(img_v3_fake_pic-a\) 结束/);
+  // b.png follows the text; c.png is refused by Feishu and left out instead of holding the answer back.
+  assert.deepEqual(answer.card.body.elements.filter(element => element.tag === 'img').map(element => element.img_key), ['img_v3_fake_pic-b']);
+  assert.deepEqual(uploads.filter(upload => upload.fileType === 'image').map(upload => upload.content), ['pic-a', 'pic-b']);
+  assert.deepEqual([file.format, file.text], ['file', 'notes.md']);
+  // The agent was told; the images are gone from the outbox, not sent again as files.
+  assert(calls[0].input.includes('会直接显示在回复里，默认放在回答末尾；要放在文字中间，就在回答里写 ![说明](文件名)。'));
+  // A sent file is removed just after its reply is recorded, so wait for that.
+  const leftOver = () => fs.readdirSync(path.join(root, 'outbox')).flatMap(dir => { try { return fs.readdirSync(path.join(root, 'outbox', dir)); } catch { return []; } });
+  for (const until = Date.now() + 3000; leftOver().length && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(leftOver(), []);
+});
+
+test('in a Markdown post the images are linked and appended by key', { timeout: 30_000 }, async t => {
+  const { replies } = await runBridge(t, async () => ({ events: [{ ...privateEvent, content: 'MAKE-PICS 画几张图' }], expectReplies: 2 }));
+  const [answer] = replies;
+  assert.equal(answer.format, 'markdown');
+  assert.match(answer.text, /看图：!\[图一\]\(img_v3_fake_pic-a\) 结束\n\n!\[图片\]\(img_v3_fake_pic-b\)$/);
+});
+

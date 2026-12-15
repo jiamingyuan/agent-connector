@@ -16,6 +16,8 @@ const RENAME_TIMEOUT_MS = 2 * 60_000;
 const MODEL_CHECK_TIMEOUT_MS = 45_000;
 const PENDING_FILES_LIMIT = 10;
 const OUTGOING_FILES_LIMIT = 5;
+// Image files a channel may show in the answer itself (fileReplies.images), instead of as attachments.
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
 const RECALL_CHECK_MS = 5000;
 
 export function sizeText(bytes) {
@@ -186,6 +188,15 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
     const label = sessionTitle(current);
     return { label, note: mode ? `${agent.modes.privateOnly?.includes(mode) ? '⚠️ ' : ''}${mode} mode` : '' };
   }
+  // The plan limits as last reported. A window past its reset time says nothing about what is left
+  // now, so it is passed as reset (no share used) until an answer brings new figures.
+  function currentQuota() {
+    const quota = state.quota;
+    if (!quota) return undefined;
+    const now = Date.now() / 1000;
+    const window = item => (item && Number.isFinite(item.resetsAt) && item.resetsAt <= now ? { resetsAt: item.resetsAt, reset: true } : item);
+    return { ...quota, fiveHour: window(quota.fiveHour), sevenDay: window(quota.sevenDay) };
+  }
   // What a channel that draws its own header (channel.cards) gets with each reply: the session name,
   // permission mode, model, context size and plan limits, plus this turn's totals on an answer.
   function cardInfo(message, turn) {
@@ -196,12 +207,12 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
     // The model shown is the one the session last ran on, or the one chosen with /model since then;
     // the effort is the one in effect for the chat.
     return { title: sessionTitle(current), mode: mode && { name: mode, risky: Boolean(agent.modes.privateOnly?.includes(mode)) },
-      model: stats.model, effort: agent.efforts ? choice('effort', message) : stats.effort, context: stats.context, quota: state.quota, turn };
+      model: stats.model, effort: agent.efforts ? choice('effort', message) : stats.effort, context: stats.context, quota: currentQuota(), turn };
   }
   // Replies to the /to message itself are what opens its thread; replies to messages already in the
   // thread stay there on their own.
   const inThread = message => (message.startThread ? { inThread: true } : {});
-  function reply(message, text, kind = 'answer', turn) {
+  function reply(message, text, kind = 'answer', turn, images = []) {
     if (recalled.has(message.uid)) return Promise.resolve();
     const { channel } = botOf(message);
     let parts, format, card;
@@ -214,12 +225,17 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
       format = channel.richText && (kind === 'answer' || label) ? 'markdown' : 'text';
       parts = replyParts(text, format, label, note);
     }
+    // Images shown in the answer: each part gets those it refers to (![…](name)), the last part the others.
+    const refers = (part, image) => part.includes(`](${image.name})`) || part.includes(`](${image.path})`);
+    const unreferred = images.filter(image => !parts.some(part => refers(part, image)));
     for (const [index, part] of parts.entries()) {
       const key = replyKey(message.uid, kind, index);
+      const shown = [...images.filter(image => refers(part, image)).map(({ path: file, name }) => ({ path: file, name })),
+        ...(index === parts.length - 1 ? unreferred.map(({ path: file, name }) => ({ path: file, name, append: true })) : [])];
       // The header details go on the first card, this turn's totals on the last.
       const partCard = card && { ...card, quota: index === 0 ? card.quota : undefined, turn: index === parts.length - 1 ? card.turn : undefined };
       if (!state.outbox.some(entry => entry.key === key)) state.outbox.push({
-        messageId: message.id, chatId: message.chatId, ...(message.bot ? { bot: message.bot } : {}), ...inThread(message), text: part, format, kind, key, createdAt: Date.now(), ...(partCard ? { card: partCard } : {}),
+        messageId: message.id, chatId: message.chatId, ...(message.bot ? { bot: message.bot } : {}), ...inThread(message), text: part, format, kind, key, createdAt: Date.now(), ...(partCard ? { card: partCard } : {}), ...(shown.length ? { images: shown } : {}),
       });
     }
     save();
@@ -288,6 +304,7 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
     if (outbox) {
       text = `${text || ''}\n\n[桥接回传文件]\n要发给用户的文件（例如改好的文档、生成的报告）请保存到这个目录：${outbox}。`
         + `本轮结束后，目录里的文件会作为附件发到${where(message)}（${fileReplyLimits(channel)}，最多 ${OUTGOING_FILES_LIMIT} 个，空文件不发）。`
+        + (channel.fileReplies.images ? `其中的图片（PNG、JPEG、GIF、WebP，每张 ${sizeText(channel.fileReplies.images.maxBytes)} 以内，最多 ${channel.fileReplies.images.count} 张）会直接显示在回复里，默认放在回答末尾；要放在文字中间，就在回答里写 ![说明](文件名)。` : '')
         + '临时脚本和中间文件请放到系统临时目录，不要留在工作目录里。';
     }
     if (message.chatType === 'group') {
@@ -546,6 +563,22 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
     const { maxBytes, linkMaxBytes } = channel.fileReplies;
     return linkMaxBytes ? `超过 ${sizeText(maxBytes)} 的改为发下载链接，每个最多 ${sizeText(linkMaxBytes)}`
       : `每个最多 ${sizeText(maxBytes)}，超过的发不出去：PPT、Word 这类文件请先压缩里面的图片，必要时拆成几个文件`;
+  }
+  // Image files in the outbox the channel shows in the answer itself, in name order and within its limits.
+  function answerImages(channel, outbox) {
+    const spec = channel.fileReplies?.images;
+    if (!spec) return [];
+    let entries = [];
+    try { entries = fs.readdirSync(outbox, { withFileTypes: true }); } catch { return []; }
+    const images = [];
+    for (const item of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (images.length >= spec.count) break;
+      if (!item.isFile() || !IMAGE_FILE.test(item.name)) continue;
+      const file = path.join(outbox, item.name);
+      const size = fs.statSync(file).size;
+      if (size && size <= spec.maxBytes) images.push({ path: file, name: item.name, size });
+    }
+    return images;
   }
   function removeIfEmpty(dir) {
     try { fs.rmdirSync(dir); } catch { /* not empty, or already gone */ }
@@ -1279,7 +1312,10 @@ export function createHub({ config, agent, channel, bots: botList, runtime, log 
         save();
       }
       if (result && !stopping && !recalled.has(message.uid)) {
-        await reply(message, result, 'answer', Object.keys(turn).length ? turn : undefined);
+        const shown = outbox ? answerImages(channel, outbox) : [];
+        await reply(message, result, 'answer', Object.keys(turn).length ? turn : undefined, shown);
+        for (const image of shown) fs.rmSync(image.path, { force: true });
+        if (shown.length) log('images_shown', { messageId: message.id, count: shown.length });
         if (outbox) await sendOutbox(message, outbox);
         await autoName(message);
       }

@@ -64,6 +64,15 @@ if(args.includes('consume')){
  process.stdin.resume();process.stdin.on('end',()=>process.exit(0));
 }else{
  if(args.includes('reactions')&&args.includes('create')){fs.appendFileSync(path.join(root,'reactions.jsonl'),JSON.stringify({id:JSON.parse(args[args.indexOf('--params')+1]).message_id,emoji:JSON.parse(args[args.indexOf('--data')+1]).reaction_type.emoji_type})+'\\n');}
+ if(args.includes('im')&&args.includes('images')&&args.includes('create')){
+  // Uploads a message image; the fake key carries the image's content, so tests can tell them apart.
+  const spec=args[args.indexOf('--file')+1],name=spec.slice(spec.indexOf('=')+1);
+  if(path.isAbsolute(name)||process.cwd().startsWith('/root'))return console.log(JSON.stringify({ok:false,error:{type:'validation',subtype:'invalid_argument'}}));
+  const content=fs.readFileSync(name,'utf8');
+  if(content.startsWith('BAD-'))return console.log(JSON.stringify({ok:false,error:{type:'api',code:234011,message:'image format not supported'}}));
+  fs.appendFileSync(path.join(root,'uploads.jsonl'),JSON.stringify({fileType:'image',fileName:name,content:content.slice(0,40)})+'\\n');
+  return console.log(JSON.stringify({ok:true,data:{image_key:'img_v3_fake_'+content.slice(0,10)}}));
+ }
  if(args.includes('im')&&args.includes('files')&&args.includes('create')){
   // Uploads a file for a later message; like lark-cli, the path is cwd-relative and outside /root.
   const spec=args[args.indexOf('--file')+1],name=spec.slice(spec.indexOf('=')+1),data=JSON.parse(args[args.indexOf('--data')+1]);
@@ -158,6 +167,7 @@ process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{
  }
  if(outbox&&text.startsWith('MAKE-SIX'))for(let i=1;i<=6;i++)fs.writeFileSync(path.join(outbox,'f'+i+'.txt'),'file '+i);
  if(outbox&&text.startsWith('MAKE-VIDEO'))fs.writeFileSync(path.join(outbox,'clip.mp4'),'fake video');
+ if(outbox&&text.startsWith('MAKE-PICS')){fs.writeFileSync(path.join(outbox,'a.png'),'pic-a');fs.writeFileSync(path.join(outbox,'b.png'),'pic-b');fs.writeFileSync(path.join(outbox,'c.png'),'BAD-c');fs.writeFileSync(path.join(outbox,'notes.md'),'# notes');}
  if(outbox&&text.startsWith('MAKE-FLAKY'))fs.writeFileSync(path.join(outbox,'FLAKY.bin'),'never goes out');
  if(outbox&&text.startsWith('MAKE-REFUSED'))fs.writeFileSync(path.join(outbox,'REFUSED.pdf'),'refused by Feishu');
  if(text.startsWith('LIMIT-ME')){
@@ -169,10 +179,10 @@ process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{
  if(summary&&failSummary.some(prefix=>resumed.startsWith(prefix)))process.exit(1);
  console.log(JSON.stringify({type:'system',subtype:'init',session_id:session,model:'claude-opus-5-5'}));
  if(!summary){
-  console.log(JSON.stringify({type:'rate_limit_event',rate_limit_info:{unifiedWindows:{five_hour:{utilization:0.3,resetsAt:1794225000},seven_day:{utilization:0.85,resetsAt:1794430800}}}}));
+  console.log(JSON.stringify({type:'rate_limit_event',rate_limit_info:{unifiedWindows:{five_hour:{utilization:0.3,resetsAt:4102487400},seven_day:{utilization:0.85,resetsAt:4102693200}}}}));
   console.log(JSON.stringify({type:'assistant',parent_tool_use_id:null,session_id:session,message:{model:'claude-opus-5-5',usage:{input_tokens:2,cache_creation_input_tokens:14743,cache_read_input_tokens:41832,output_tokens:4},content:[{type:'text',text:'…'}]}}));
  }
- console.log(JSON.stringify({type:'result',subtype:'success',session_id:session,usage:summary?undefined:{input_tokens:4,cache_creation_input_tokens:14800,cache_read_input_tokens:60129,output_tokens:1234},result:summary?'- 目标：重构 alpha':'answer in '+path.basename(process.cwd())}));
+ console.log(JSON.stringify({type:'result',subtype:'success',session_id:session,usage:summary?undefined:{input_tokens:4,cache_creation_input_tokens:14800,cache_read_input_tokens:60129,output_tokens:1234},result:summary?'- 目标：重构 alpha':text.startsWith('MAKE-PICS')?'看图：![图一](a.png) 结束':'answer in '+path.basename(process.cwd())}));
 });
 `);
   await fs.writeFile(path.join(root, 'config.json'), JSON.stringify({

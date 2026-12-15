@@ -28,14 +28,16 @@ const utc = seconds => {
 
 // Text only: block-character bars rendered unevenly in Feishu's mobile fonts.
 function quotaLine(label, window) {
-  const left = Math.max(0, Math.min(100, Math.round((1 - window.used) * 100)));
   const reset = utc(window.resetsAt);
+  if (window.reset) return `${label} <font color='grey'>已于 ${reset} 重置，下一次回答后更新</font>`;
+  const left = Math.max(0, Math.min(100, Math.round((1 - window.used) * 100)));
   return `${label} <font color='${leftColor(left)}'>剩 ${left}%</font>${reset ? `<font color='grey'> · ${reset}</font>` : ''}`;
 }
 
 const tag = (content, color) => ({ tag: 'text_tag', text: { tag: 'plain_text', content }, color });
 
-export function buildCard(text, info = {}) {
+// `images`: keys of uploaded images shown after the answer's text.
+export function buildCard(text, info = {}, images = []) {
   const tags = [];
   if (info.mode) tags.push(info.mode.risky ? tag(`⚠️ ${info.mode.name}`, 'red') : tag(`${info.mode.name} mode`, 'blue'));
   if (info.model) tags.push(tag(`${modelName(info.model)}${info.effort ? ` - ${info.effort}` : ''}`, 'neutral'));
@@ -44,6 +46,7 @@ export function buildCard(text, info = {}) {
   const quota = [info.quota?.fiveHour && quotaLine('5 小时额度', info.quota.fiveHour), info.quota?.sevenDay && quotaLine('本周额度', info.quota.sevenDay)].filter(Boolean);
   if (quota.length) elements.push({ tag: 'markdown', content: quota.join('\n'), text_size: 'notation' }, { tag: 'hr' });
   elements.push({ tag: 'markdown', content: text });
+  for (const key of images) elements.push({ tag: 'img', img_key: key, alt: { tag: 'plain_text', content: '' }, preview: true, scale_type: 'fit_horizontal' });
   const turn = info.turn;
   if (turn) {
     const items = [Number.isFinite(turn.seconds) && `本轮 ${turn.seconds} 秒`, `输出 ${short(turn.output || 0)}`,

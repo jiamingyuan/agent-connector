@@ -79,7 +79,7 @@ export function createAgent(config, context) {
 | `instructionsFile` | string \| undefined | 会话不在 `config.workspace` 中运行时，指向工作区里这个 Agent 的说明文件（默认 `workspace/CLAUDE.md`，Agent 可用 `instructionsName` 改）；Agent 应把它作为附加指令（Claude Code 用 `--append-system-prompt-file`）。 |
 | `turnKey` | string | 本条消息唯一、可安全用作文件名的键，例如 Codex 用它命名答案文件。 |
 | `onSession(id)` | function | 一旦知道会话 ID 就调用（可以多次）。中枢保存后，下一轮作为 `sessionId` 传回；不调用则每轮都是新会话。 |
-| `onStats(stats)` | function | 可选，运行中随时调用，`stats` 可含 `model`、`effort`、`context`（当前上下文 token 数）、`quota`（`{ fiveHour, sevenDay }`，各为 `{ used: 0–1, resetsAt: 秒 }`）、`turn`（本轮 `{ output, newInput, cacheRead }`）。中枢记下后交给支持卡片的渠道显示。 |
+| `onStats(stats)` | function | 可选，运行中随时调用，`stats` 可含 `model`、`effort`、`context`（当前上下文 token 数）、`quota`（`{ fiveHour, sevenDay }`，各为 `{ used: 0–1, resetsAt: 秒 }`；交给渠道的卡片信息里，已过重置时间的窗口改为 `{ resetsAt, reset: true }`，不带 `used`）、`turn`（本轮 `{ output, newInput, cacheRead }`）。中枢记下后交给支持卡片的渠道显示。 |
 
 返回 `{ cancel, result }`，且必须同步返回（启动失败也通过 `result` 拒绝）：
 
@@ -183,7 +183,7 @@ export function createChannel(config, context) {
     isRecalled(message),            // 可选：平台没有撤回事件时提供，见“撤回的消息”
     acknowledge(message), attachments(message), files(message),
     quote(message, { images, files }), // 可选：消息带 quote 时取回被引用的那条，见下文
-    fileReplies: { maxBytes, linkMaxBytes },  // 可选：能把文件作为回复发回时提供；linkMaxBytes 可选，渠道能把超过 maxBytes 的文件改为链接发出时提供，send 自行处理（例如用 createChannel 收到的 context.fileLinks，见 core/file-links.mjs）
+    fileReplies: { maxBytes, linkMaxBytes, images },  // images 可选：{ maxBytes, count }，渠道能把发件目录里的图片直接显示在回答里时提供（见下文）；能把文件作为回复发回时提供；linkMaxBytes 可选，渠道能把超过 maxBytes 的文件改为链接发出时提供，send 自行处理（例如用 createChannel 收到的 context.fileLinks，见 core/file-links.mjs）
   };
 }
 ```
@@ -248,6 +248,7 @@ export function createChannel(config, context) {
 - `acknowledge(message, { strict, purpose })`：`purpose` 可选，为 `'to'` 时这条消息是交给另一个会话的 `/to`，渠道可以用不同的表示（飞书用喇叭表情，其余用敬礼表情）；表示“已开始处理”，例如加表情或已读回执；返回 Promise 且**不得拒绝**（失败自己记日志），只有 `strict` 为 true 时（接入测试）才把失败抛出来。没有对应能力就返回 `Promise.resolve()`。
 - `attachments(message)`：仅当 Agent 支持图片且 `kind` 为 `'image'` 或 `'rich'` 时调用，返回 `[{ path, mediaType, data }]`（没有图返回 `[]`）。超过随消息直接附上的上限（张数、大小）的图片可以不带 `data`，改带 `name`、`size`：中枢把它们作为文件交给 Agent，并在本轮输入里列出路径。文件建议存在 `config.workspace` 下的私有目录（平台工具不允许写入该目录时，先下载到 `os.tmpdir()` 下用 `mkdtemp` 建的私有目录，检查后再复制，参考 `lark-channel/images.mjs`）；遇到不支持的格式或超限时抛出带用户可读 `message` 的错误，中枢会原样回复。
 - `files(message)`：仅当 Agent 的 `capabilities.files` 为 true 且 `kind` 为 `'file'` 时调用，返回 `[{ path, name, size }]`：本地路径、处理过的安全文件名（单个路径分量）、字节数。下载方式与 `attachments` 相同（参考 `lark-channel/files.mjs`），超限、文件夹等情况抛出带用户可读 `message` 的错误。中枢收到后先回复“已收到文件”，把文件留到这个聊天的下一条普通消息再交给 Agent（文件和文字在飞书里是分开的两条消息）；那一轮成功后才清除，失败或被 `/stop` 时保留。
+- `fileReplies.images`：可选，`{ maxBytes, count }`。提供时，中枢在本轮结束后从发件目录里挑出图片（PNG、JPEG、GIF、WebP，不超过 `maxBytes`，最多 `count` 张），不作为文件发，而是放在回答的回复条目上：`images: [{ path, name, append }]`。回答里写了 `![说明](文件名)` 的放在写到它的那一段，`append` 为 true 的放在最后一段末尾；渠道的 `send` 负责上传并显示（飞书：上传后在卡片里用图片组件、在正文里换成图片 key），上传失败时略过这张图。回答发出后中枢删除这些图片，其余文件照常作为文件发出，发件说明里也会告诉 Agent 图片会直接显示。
 - `quote(message, { images, files })`：可选，消息带 `quote` 时在运行 Agent 前调用，返回 `{ from, kind, text, images, files, notes }`：`from` 发送者（如“机器人「Cora」”“「小王」”），`text` 被引用消息的可读文字（文件写成“[文件：名称]”，机器人卡片只留正文），`images`、`files` 与 `attachments`、`files` 返回的格式相同（只在对应参数为 true 时下载，即 Agent 支持图片、文件时），`notes` 是取不到的说明。中枢把这些写进本轮输入的“[桥接引用消息]”一节，图片、文件随本轮交给 Agent；渠道出错时中枢只说明“引用的消息没能取到”，照常运行。
 
 ## 接入测试：selfTest

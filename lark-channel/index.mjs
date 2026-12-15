@@ -34,6 +34,8 @@ function larkResult(stdout, stderr) {
 }
 // Feishu's chat upload limit is 30 MB; larger files (up to 1 GiB) go through Drive and are sent as a link.
 const CHAT_FILE_BYTES = 30 * 1024 * 1024;
+// Images an answer shows in its card or post (Feishu takes message images up to 10 MB).
+const ANSWER_IMAGES = { maxBytes: 10 * 1024 * 1024, count: 9 };
 const DRIVE_FILE_BYTES = 1024 * 1024 * 1024;
 // What a tenant lets into Drive per file is set per tenant: up to 1 GiB, and possibly far less (the
 // tenant this runs on, measured 2026-11-26: exactly 20 MiB, for the bot and for users alike, error
@@ -49,6 +51,19 @@ export const SHRINK_HINT = '可以让我把它压缩到 30 MB 以内再发（例
 const KINDS = { text: 'text', post: 'rich', image: 'image', file: 'file', folder: 'file' };
 
 export const formatNote = '[飞书回复格式]\n除非用户本轮另有格式要求：先给结论，短段落之间留空行；简短问题直接回答，不套报告模板。可使用少量加粗、简洁列表、命名链接和带语言标签的代码块；避免多层标题、嵌套列表、长段工具日志和满屏加粗。用户要求文档时，把详细正文写入文档，聊天只给简短结论和文档链接。';
+
+// An answer's references to its images, ![alt](name) or the full path, point at the uploaded ones; one
+// that could not be uploaded becomes its description in brackets.
+export function linkImages(text, images, keys) {
+  let out = String(text || '');
+  for (const image of images) {
+    for (const ref of [image.path, image.name]) {
+      out = out.replace(new RegExp(`!\\[([^\\]\\n]*)\\]\\(${ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`, 'g'),
+        (_, alt) => (keys[image.name] ? `![${alt}](${keys[image.name]})` : `[图片${alt ? `：${alt}` : `「${image.name}」`}]`));
+    }
+  }
+  return out;
+}
 
 // The hub's channel-neutral view of one Lark message; raw keeps the event for Lark-only work.
 // `thread`: for a message in a thread (topic), the ID of the message the thread hangs on. A quoted
@@ -160,14 +175,49 @@ export function createChannel(config, { root, env, log, fileLinks }) {
     });
   }
 
+  // Images an answer shows go up once (their keys are kept on the entry, so a retry does not upload
+  // them again). One Feishu will not take is left out rather than holding the answer back.
+  async function answerImageKeys(entry) {
+    entry.imageKeys ||= {};
+    for (const image of entry.images || []) {
+      if (image.name in entry.imageKeys || !fs.existsSync(image.path)) continue;
+      try {
+        entry.imageKeys[image.name] = await withStaging('lark-image-', async staging => {
+          const name = `image${path.extname(image.name).toLowerCase()}`;
+          fs.copyFileSync(image.path, path.join(staging, name));
+          const data = await runLark(['im', 'images', 'create', '--as', 'bot', '--data', JSON.stringify({ image_type: 'message' }), '--file', `image=${name}`], 60_000, staging);
+          if (!data?.image_key) throw new Error('the image upload returned no image key');
+          return data.image_key;
+        });
+      } catch (error) {
+        if (error.detail?.type !== 'api') throw error;
+        log('image_left_out', { messageId: entry.messageId, code: error.detail.code });
+        entry.imageKeys[image.name] = '';
+      }
+    }
+    return entry.imageKeys;
+  }
+  // The entry's text with its images: references linked, the others (append) listed for the end.
+  async function withImages(entry) {
+    if (!entry.images?.length) return { text: entry.text, appended: [] };
+    const keys = await answerImageKeys(entry);
+    return { text: linkImages(entry.text, entry.images, keys), appended: entry.images.filter(image => image.append && keys[image.name]).map(image => keys[image.name]) };
+  }
+  const withAppended = (text, keys) => (keys.length ? `${text}\n\n${keys.map(key => `![图片](${key})`).join('\n')}` : text);
+
   // A card Feishu refuses (malformed or too large) goes out once more as the Markdown post it replaces.
   async function sendCard(entry, { strict = false } = {}) {
-    try { return await runLark(cardReplyArgs(entry, buildCard(entry.text, entry.card))); }
+    const { text, appended } = await withImages(entry);
+    try { return await runLark(cardReplyArgs(entry, buildCard(text, entry.card, appended))); }
     catch (error) {
       if (strict || !error.channel || error.detail?.type === 'network') throw error;
       log('card_rejected', { messageId: entry.messageId, code: error.detail?.code, subtype: error.detail?.subtype });
-      return runLark(replyArgs({ ...entry, format: 'markdown', text: fallbackText(entry.text, entry.card), key: `${entry.key.slice(0, 36)}post` }));
+      return runLark(replyArgs({ ...entry, format: 'markdown', text: withAppended(fallbackText(text, entry.card), appended), key: `${entry.key.slice(0, 36)}post` }));
     }
+  }
+  async function sendPost(entry) {
+    const { text, appended } = await withImages(entry);
+    return runLark(replyArgs({ ...entry, text: withAppended(text, appended) }));
   }
 
   function start(handlers) {
@@ -213,10 +263,12 @@ export function createChannel(config, { root, env, log, fileLinks }) {
     start,
     stop() { stopped = true; clearTimeout(restartTimer); listener?.stdin.end(); stopProgram(listener); },
     // `strict` (used by the connection test): a refused card is an error instead of falling back to a post.
-    send: (entry, options) => (entry.file ? sendFile(entry) : entry.card ? sendCard(entry, options) : runLark(replyArgs(entry))),
+    send: (entry, options) => (entry.file ? sendFile(entry) : entry.card ? sendCard(entry, options) : entry.images?.length ? sendPost(entry) : runLark(replyArgs(entry))),
     isPermanentSendError: error => error.permanent === true || PERMANENT_REPLY_ERRORS.has(error.detail?.code),
     // Up to 30 MB as a file reply (Feishu's limit, no empty files); larger ones as a Drive link when the tenant's Drive takes them.
-    fileReplies: { maxBytes: CHAT_FILE_BYTES, ...(linkBytes > CHAT_FILE_BYTES ? { linkMaxBytes: linkBytes } : {}) },
+    fileReplies: { maxBytes: CHAT_FILE_BYTES, ...(linkBytes > CHAT_FILE_BYTES ? { linkMaxBytes: linkBytes } : {}),
+      // Cards and posts show image files from the outbox in the answer itself.
+      ...(['card', 'markdown'].includes(config.replyFormat) ? { images: ANSWER_IMAGES } : {}) },
     // A failed reaction is only logged, unless `strict` asks for the error (the connection test does).
     acknowledge: (message, { strict = false, purpose } = {}) => runLark(['im', 'reactions', 'create', '--as', 'bot',
       '--params', JSON.stringify({ message_id: message.id }),

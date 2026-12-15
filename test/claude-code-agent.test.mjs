@@ -103,6 +103,12 @@ test('mode names are matched case-insensitively with a short alias for bypassPer
 test('API errors carry their reason, with usage-limit guidance', () => {
   const limit = parseEvent({ type: 'assistant', error: 'rate_limit', message: { content: [{ type: 'text', text: "You've hit your 5-hour limit · resets 5am (UTC)" }] } });
   assert.match(limit.errorText, /^Claude 订阅额度已用完（You've hit your 5-hour limit · resets 5am \(UTC\)）。.*\/usage/);
+  // A model that needs usage credits is not a used-up plan limit (Claude Code 2026-12-15, Fable 5.2).
+  const credits = parseEvent({ type: 'assistant', error: 'rate_limit', message: { content: [{ type: 'text',
+    text: 'Fable 5.2 requires usage credits. Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.' }] } });
+  assert.match(credits.errorText, /^这个模型要用另外开通的用量额度（usage credits），订阅自带的 5 小时、本周额度不能用在它上面（Fable 5.2 requires usage credits\./);
+  assert.match(credits.errorText, /发 \/model opus 或 \/model sonnet 换个模型再发/);
+  assert.doesNotMatch(credits.errorText, /订阅额度已用完/);
   assert.equal(parseEvent({ type: 'assistant', error: 'server_error', message: { content: [{ type: 'text', text: 'Overloaded' }] } }).errorText, 'Overloaded');
   assert.equal(parseEvent({ type: 'result', subtype: 'success', is_error: true, result: 'Prompt is too long' }).errorText, 'Prompt is too long');
   assert.equal(parseEvent({ type: 'result', subtype: 'success', result: 'fine' }).errorText, undefined);

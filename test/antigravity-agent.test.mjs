@@ -129,7 +129,7 @@ test('/usage, /compact and /model check parse agy stream-json envelopes cleanly'
             name: 'Gemini Models',
             buckets: [
               { id: 'gemini-5h', window: '5h', remaining_fraction: 0.93, reset_time: '2026-11-29T16:38:10Z' },
-              { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.91, reset_time: '2026-12-05T01:41:25Z' },
+              { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.91, reset_time: '2100-12-05T01:41:25Z' },
             ],
           }],
         },
@@ -286,17 +286,17 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: session
   assert.equal(state.sessions.oc_private.id, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
 });
 
-// What `agy -p /usage` reports (shape seen with agy 1.5.22): Gemini and Claude/GPT models are counted
+// What `agy -p /usage` reports (shape seen with agy 1.5.22; reset times moved to 2100 so they stay ahead): Gemini and Claude/GPT models are counted
 // separately; a window that has not started gives 1970-01-01 as its reset time.
 const USAGE_GROUPS = [
   { name: 'Gemini Models', description: 'Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)',
     buckets: [
-      { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.94, reset_time: '2026-12-10T03:07:33Z' },
-      { id: 'gemini-5h', window: '5h', remaining_fraction: 0.99, reset_time: '2026-12-04T19:46:03Z' },
+      { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.94, reset_time: '2100-12-10T03:07:33Z' },
+      { id: 'gemini-5h', window: '5h', remaining_fraction: 0.99, reset_time: '2100-12-04T19:46:03Z' },
     ] },
   { name: 'Claude and GPT models', description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
     buckets: [
-      { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.5, reset_time: '2026-12-10T07:09:47Z' },
+      { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.5, reset_time: '2100-12-10T07:09:47Z' },
       { id: '3p-5h', window: '5h', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
     ] },
 ];
@@ -305,11 +305,11 @@ test('the card limits come from the /usage group of the model in use', () => {
   const events = [{ event: 'command_result', command: { name: 'usage', data: { groups: USAGE_GROUPS } } }];
   assert.equal(usageGroups(events), USAGE_GROUPS);
   assert.equal(usageGroups([{ event: 'result', result: { status: 'SUCCESS', response: 'text only' } }]), null);
-  const gemini = { fiveHour: { used: 1 - 0.99, resetsAt: Date.parse('2026-12-04T19:46:03Z') / 1000 }, sevenDay: { used: 1 - 0.94, resetsAt: Date.parse('2026-12-10T03:07:33Z') / 1000 } };
+  const gemini = { fiveHour: { used: 1 - 0.99, resetsAt: Date.parse('2100-12-04T19:46:03Z') / 1000 }, sevenDay: { used: 1 - 0.94, resetsAt: Date.parse('2100-12-10T03:07:33Z') / 1000 } };
   assert.deepEqual(quotaFor(USAGE_GROUPS, 'gemini-4-neon-high'), gemini);
   assert.deepEqual(quotaFor(USAGE_GROUPS, 'gemini-pro-orchestrator'), gemini, 'an id unlike its display name goes by its first word');
   assert.deepEqual(quotaFor(USAGE_GROUPS, 'claude-sonnet-5-5-high'),
-    { fiveHour: { used: 0 }, sevenDay: { used: 0.5, resetsAt: Date.parse('2026-12-10T07:09:47Z') / 1000 } }, 'no reset time for a window not started');
+    { fiveHour: { used: 0 }, sevenDay: { used: 0.5, resetsAt: Date.parse('2100-12-10T07:09:47Z') / 1000 } }, 'no reset time for a window not started');
   assert.equal(quotaFor(USAGE_GROUPS, 'some-other-model'), undefined);
   assert.equal(quotaFor(USAGE_GROUPS, undefined), undefined);
   assert.equal(quotaFor(null, 'gemini-4-neon-high'), undefined);
